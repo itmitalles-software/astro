@@ -92,6 +92,8 @@ right edge or a full-width row at its bottom, respectively, scaling the existing
 layout while preserving its proportions.
 Move between terminals with `Alt+arrow keys` (or `Alt+Shift+arrow keys`), jump to
 one with `Alt+1` … `Alt+9`, or pick one by label with `Ctrl+Shift+Space`.
+`Ctrl+Alt+S` opens a terminal on a new persistent session and `Ctrl+Alt+Shift+S`
+picks up a running one (see Persistent sessions below).
 New terminals inherit the clicked pane's working directory. Only the "Codex below"
 launcher button is removed; running Codex panes and their title badges remain unchanged.
 
@@ -157,6 +159,19 @@ without restarting the terminal.
   an error and pastes nothing. Only the outermost `ssh` is known, so with nested
   sessions the image lands on the first host. `config/ssh_input.conf` with both
   kittens can be included from a kitty that does not use Astro.
+- **Persistent sessions:** Ctrl+Alt+S opens a pane on a new session,
+  Ctrl+Alt+Shift+S opens a pane that lists the running sessions to pick one up
+  (or start one). A session's shell keeps running when its pane, kitty or the
+  SSH connection closes, for example when the laptop you work from shuts down,
+  and any pane picks it up again with its screen restored; picking up a session
+  shown elsewhere takes it over. Sessions live on the machine named in
+  `astro_session_host` next to `kitty.conf` (an ssh destination such as
+  `base`), or on this machine when the file is missing or names it, so a laptop
+  and the workstation see the same sessions. The pane header shows the session
+  name after ↻ and the agent CLI running in it, which the session shell
+  reports as a kitty user variable. See [Persistent sessions](#persistent-sessions)
+  for the one-time setup; `config/astro_sessions.conf` with `astro_sessions.py`
+  can be included from a kitty that does not use Astro.
 
 Screenshots stay in `${XDG_CACHE_HOME:-~/.cache}/astro/clipboard` with private
 permissions. When saving a new screenshot, Astro retains up to 50 recent
@@ -284,6 +299,35 @@ running an unbounded helper. Clipboard failure never prevents the terminal from 
 New Kitty processes use `kitty.app.png` as their window icon. Existing processes may
 need a restart before their icon changes; no running sessions are closed by
 the installer.
+
+## Persistent sessions
+
+Sessions are kept by [shpool](https://github.com/shell-pool/shpool), which
+holds the shell without multiplexing: scrollback, mouse, splits and the pane
+header stay with kitty. On the machine that keeps the sessions:
+
+```bash
+cargo install shpool
+mkdir -p ~/.config/shpool
+printf '%s\n' 'prompt_prefix = ""' \
+    'forward_env = ["TERM", "COLORTERM", "DISPLAY", "WAYLAND_DISPLAY", "LANG", "SSH_AUTH_SOCK"]' \
+    > ~/.config/shpool/config.toml
+```
+
+`prompt_prefix = ""` leaves the session name to the pane header. `shpool attach`
+starts its daemon on first use. To keep the daemon independent of the first
+terminal, run it as a user service with socket activation (units in the shpool
+repository, `ExecStart=%h/.cargo/bin/shpool daemon`) with
+`loginctl enable-linger "$USER"`, and add `nodaemonize = true`. Programs in a
+session see `TERM=xterm-kitty`; when the machine has no kitty terminfo
+(`infocmp xterm-kitty` fails), install it from a kitty pane with
+`infocmp -a xterm-kitty | tic -x -o ~/.terminfo /dev/stdin`.
+
+On another machine, write the ssh destination into
+`~/.config/kitty/astro_session_host`; the login must work without a prompt.
+The session machine needs `astro-session` in `~/.local/bin`, as the installer
+puts it. On the command line, `astro-session list` shows the sessions and
+`shpool kill NAME` ends one; typing `exit` in a session ends it as well.
 
 ## Brand assets
 

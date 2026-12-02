@@ -33,6 +33,10 @@ _AGENTS = {
     "agy": ("\u203a_", "agy", None),
 }
 _AGENT_CACHE_SECONDS = 2.0
+# Foreground processes of a pane attached to a persistent session (astro-session).
+_SESSION_CLIENTS = ("shpool", "ssh")
+# Marks the session name in the title: the shell keeps running when the pane closes.
+_SESSION_GLYPH = "\u21bb"
 _UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 _LEADING_SYMBOLS = re.compile(r"^[^\w~/.]+")
 _ATTENTION_COLOR = "251;73;52"
@@ -214,7 +218,15 @@ def _detect_agent(window: Any) -> str | None:
             name = f.read().strip()
     except (OSError, TypeError, AttributeError):
         return None
+    if name in _SESSION_CLIENTS and _session_name(window):
+        # A persistent session (astro-session): its shell reports the agent.
+        name = getattr(window, "user_vars", {}).get("astro_agent", "")
     return name if name in _AGENTS else None
+
+
+def _session_name(window: Any) -> str:
+    """Return the persistent session (astro-session) shown in this pane, if any."""
+    return _BAD_TITLE_CHARS.sub("", str(getattr(window, "user_vars", {}).get("astro_session", "")))
 
 
 def _read_agy_annotation(path: str) -> tuple[tuple[int, int, int], str | None] | None:
@@ -303,7 +315,8 @@ def _scan_agents(boss: Any, state: dict[str, Any]) -> set[int]:
                 if cached is None:
                     continue
                 agent = _detect_agent(window)
-                if cached[2] != agent:
+                if cached[2] != agent or _session_name(window) != state.get("sessions", {}).get(window.id, ""):
+                    # The session name arrives as a user variable after the first draw.
                     del cache[window.id]
                     changed.add(window.id)
                 elif agent == "agy":
@@ -404,8 +417,13 @@ def draw_window_title(data: Any) -> str:
         if agent is not None:
             glyph, name, color = _AGENTS[agent]
             segments.append((f"{glyph} {name}", _color_sgr(color, bold=True)))
-            if title:
+        session = state.setdefault("sessions", {})[window.id] = _session_name(window)
+        if session:
+            if agent is not None:
                 segments.append((" \u00b7 ", "\x1b[2m"))
+            segments.append((f"{_SESSION_GLYPH} {session}", "\x1b[22;2;39m"))
+        if (agent is not None or session) and title:
+            segments.append((" \u00b7 ", "\x1b[2m"))
         if title:
             segments.append((title, "\x1b[22;39m"))
         cells = _button_cells(bar, is_zoomed, sum(fdt.wcswidth(text) for text, _ in segments),
@@ -618,7 +636,7 @@ def _poll_hover(timer_id: int | None = None) -> None:
 def _prune_closed(boss: Any, state: dict[str, Any]) -> None:
     """Forget per-pane state of closed panes; window ids are never reused."""
     alive = boss.window_id_map
-    for key in ("agents", "cells", "groups"):
+    for key in ("agents", "cells", "groups", "sessions"):
         entries = state.get(key, {})
         for window_id in [w for w in entries if w not in alive]:
             del entries[window_id]

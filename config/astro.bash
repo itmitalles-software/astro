@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Sourced by the managed .bashrc block; never wrap or replace Kitty's shell.
 # Reapply the prompt to descendant shells too; only the greeting is once/pane.
-if [[ $- == *i* && -n ${KITTY_WINDOW_ID-} ]]; then
+# Persistent sessions (astro-session) have no KITTY_WINDOW_ID of their own.
+if [[ $- == *i* && ( -n ${KITTY_WINDOW_ID-} || ( -n ${SHPOOL_SESSION_NAME-} && ${TERM-} == xterm-kitty ) ) ]]; then
     _astro_prompt=${KITTY_CONFIG_DIRECTORY:-${XDG_CONFIG_HOME:-$HOME/.config}/kitty}/astro_prompt.bash
     # The configured path is runtime-specific, rather than a static source file.
     # shellcheck disable=SC1090
@@ -22,4 +23,36 @@ if [[ $- == *i* && -z ${BASH_EXECUTION_STRING-} && -n ${KITTY_WINDOW_ID-} && ${A
         command python3 "$_astro_intro"
     fi
     unset _astro_intro
+fi
+# In a persistent session the pane's foreground process is shpool or ssh, so
+# Astro cannot see the agent CLI; the shell reports it as a kitty user variable.
+if [[ $- == *i* && -n ${SHPOOL_SESSION_NAME-} && ${TERM-} == xterm-kitty ]]; then
+    _astro_report_agent() {
+        printf '\e]1337;SetUserVar=astro_agent%s\a' "${1:+=$(printf %s "$1" | base64 -w0)}"
+    }
+    _astro_session_prompt() {
+        _astro_report_agent
+        _astro_at_prompt=1
+    }
+    # Runs before every simple command; only the first one after a prompt counts.
+    _astro_session_preexec() {
+        [[ -n ${_astro_at_prompt-} ]] || return 0
+        _astro_at_prompt=
+        local word=${BASH_COMMAND%% *}
+        case ${word##*/} in
+            claude|codex|hermes|agy) _astro_report_agent "${word##*/}" ;;
+        esac
+    }
+    # Sourced files and functions cannot see an existing DEBUG trap, so the first
+    # prompt installs it, and only when nothing else owns the trap.
+    # shellcheck disable=SC2016
+    _astro_session_hook='if [[ -z ${_astro_trap_checked-} ]]; then _astro_trap_checked=1; [[ -n $(trap -p DEBUG) ]] || trap _astro_session_preexec DEBUG; fi; _astro_session_prompt'
+    if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a'* ]]; then
+        PROMPT_COMMAND+=("$_astro_session_hook")
+    else
+        # PROMPT_COMMAND is a plain string here; the branch above handles arrays.
+        # shellcheck disable=SC2128,SC2178
+        PROMPT_COMMAND=${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}$_astro_session_hook
+    fi
+    unset _astro_session_hook
 fi

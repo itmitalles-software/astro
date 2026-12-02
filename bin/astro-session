@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Persistent terminal sessions for Astro panes, kept alive by shpool.
+
+A session survives closing its pane, the terminal or the SSH connection; any
+pane on this machine or on another one (over ssh) can pick it up again.
+Astro's Ctrl+Alt+S and Ctrl+Alt+Shift+S run this program, locally or on the
+host named in ~/.config/kitty/astro_session_host.
+
+  astro-session new [--dir DIR]   start a session (named after DIR) and attach
+  astro-session attach NAME       attach, taking it over from another pane
+  astro-session pick              choose a session to attach, or start one
+  astro-session list [--tsv]      list the sessions on this machine
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+AGENTS = ('claude', 'codex', 'hermes', 'agy')
+TEXT = {
+    'de': {
+        'missing': 'astro-session: shpool fehlt. Installieren: cargo install shpool '
+                   '(siehe Astro-README, Abschnitt "Persistente Sessions").',
+        'unreachable': 'astro-session: der shpool-Dienst antwortet nicht: {error}',
+        'unknown': 'astro-session: keine Session "{name}".',
+        'none': 'Keine laufenden Sessions auf {host}.',
+        'header': 'Sessions auf {host}:',
+        'attached': 'verbunden',
+        'detached': 'frei',
+        'prompt': 'Nummer wählen · n = neue Session · Enter = abbrechen: ',
+        'prompt_empty': 'n = neue Session · Enter = abbrechen: ',
+        'invalid': 'Bitte eine Nummer aus der Liste, n oder Enter.',
+    },
+    'en': {
+        'missing': 'astro-session: shpool is missing. Install it with: cargo install shpool '
+                   '(see the Astro README, "Persistent sessions").',
+        'unreachable': 'astro-session: the shpool service does not answer: {error}',
+        'unknown': 'astro-session: no session "{name}".',
+        'none': 'No running sessions on {host}.',
+        'header': 'Sessions on {host}:',
+        'attached': 'attached',
+        'detached': 'free',
+        'prompt': 'Pick a number · n = new session · Enter = cancel: ',
+        'prompt_empty': 'n = new session · Enter = cancel: ',
+        'invalid': 'Please enter a number from the list, n or Enter.',
+    },
+}
+
+
+def language() -> str:
+    """Follow Astro's pane_controls_lang choice, then the locale."""
+    config = Path(os.environ.get('KITTY_CONFIG_DIRECTORY')
+                  or Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'kitty')
+    try:
+        chosen = (config / 'pane_controls_lang').read_text().strip().lower()
+        if chosen in TEXT:
+            return chosen
+    except OSError:
+        pass
+    for name in ('LC_ALL', 'LC_MESSAGES', 'LANG'):
+        if value := os.environ.get(name):
+            return 'de' if value.lower().startswith('de') else 'en'
+    return 'en'
+
+
+def text(key: str, **values: str) -> str:
+    return TEXT[language()][key].format(**values)
+
+
+def shpool() -> str:
+    # ssh runs remote commands without the login PATH, where cargo installs.
+    found = shutil.which('shpool') or str(Path.home() / '.cargo/bin/shpool')
+    if not os.access(found, os.X_OK):
+        sys.exit(text('missing'))
+    # shpool finds its socket there; some remote shells (su, cron) lack it.
+    runtime = f'/run/user/{os.getuid()}'
+    if not os.environ.get('XDG_RUNTIME_DIR') and os.path.isdir(runtime):
+        os.environ['XDG_RUNTIME_DIR'] = runtime
+    return found
+
+
+def sessions() -> list[dict]:
+    try:
+        result = subprocess.run([shpool(), 'list', '--json'], capture_output=True, text=True, timeout=10)
+    except subprocess.TimeoutExpired as error:
+        sys.exit(text('unreachable', error=str(error)))
+    if result.returncode != 0:
+        sys.exit(text('unreachable', error=(result.stderr or result.stdout).strip()))
+    return json.loads(result.stdout).get('sessions', [])
+
+
+def foreground(shell_pid: int | None) -> tuple[str | None, str | None]:
+    """Return the agent CLI in the session's foreground and its directory."""
+    if not shell_pid:
+        return None, None
+    try:
+        # Field 8 of stat (after the parenthesised command name) is the tty's
+        # foreground process group.
+        stat = Path(f'/proc/{shell_pid}/stat').read_text()
+        group = int(stat.rsplit(')', 1)[1].split()[5])
+        pid = group if group > 0 else shell_pid
+        name = Path(f'/proc/{pid}/comm').read_text().strip()
+        cwd = os.readlink(f'/proc/{pid}/cwd')
+    except (OSError, ValueError, IndexError):
+        return None, None
+    home = str(Path.home())
+    if cwd == home or cwd.startswith(home + '/'):
+        cwd = '~' + cwd[len(home):]
+    return (name if name in AGENTS else None), cwd
+
+
+def set_user_var(name: str, value: str | None) -> None:
+    """Tell the terminal (Astro's pane header) about this pane's session."""
+    if not sys.stdout.isatty():
+        return
+    encoded = '=' + base64.b64encode(value.encode()).decode() if value else ''
+    sys.stdout.write(f'\x1b]1337;SetUserVar={name}{encoded}\x07')
+    sys.stdout.flush()
+
+
+def set_title(title: str | None) -> None:
+    """Replace the launcher's command name in the pane title until the shell sets one."""
+    if title and sys.stdout.isatty():
+        sys.stdout.write(f'\x1b]2;{re.sub(r"[\x00-\x1f\x7f]", "", title)}\x07')
+        sys.stdout.flush()
+
+
+def attach(name: str, agent: str | None, extra: list[str], title: str | None = None) -> None:
+    set_user_var('astro_session', name)
+    set_user_var('astro_agent', agent)
+    set_title(title)
+    os.execv(shpool(), [shpool(), 'attach', *extra, name])
+
+
+def new_name(directory: str, taken: set[str]) -> str:
+    base = 'home' if Path(directory) == Path.home() else Path(directory).name
+    # shpool expands {variables} in names; keep names plain and short.
+    base = re.sub(r'[^A-Za-z0-9_.-]+', '-', base).strip('-.')[:24] or 'session'
+    number = 1
+    while f'{base}-{number}' in taken:
+        number += 1
+    return f'{base}-{number}'
+
+
+def command_new(directory: str | None) -> None:
+    directory = directory if directory and Path(directory).is_dir() else os.getcwd()
+    if not Path(directory).is_dir():
+        directory = str(Path.home())
+    name = new_name(directory, {session['name'] for session in sessions()})
+    attach(name, None, ['--dir', directory])
+
+
+def command_attach(name: str) -> None:
+    found = next((session for session in sessions() if session['name'] == name), None)
+    if found is None:
+        sys.exit(text('unknown', name=name))
+    agent, cwd = foreground(found.get('shell_pid'))
+    attach(name, agent, ['--force'], cwd)
+
+
+def rows() -> list[tuple[str, str, str, str, str]]:
+    listed = []
+    for session in sorted(sessions(), key=lambda item: item.get('started_at_unix_ms', 0)):
+        agent, cwd = foreground(session.get('shell_pid'))
+        attached = str(session.get('status', '')).lower() == 'attached'
+        started = time.strftime('%d.%m. %H:%M', time.localtime(session.get('started_at_unix_ms', 0) / 1000))
+        listed.append((session['name'], 'attached' if attached else 'detached', agent or '', cwd or '', started))
+    return listed
+
+
+def command_list(tsv: bool) -> None:
+    listed = rows()
+    if tsv:
+        for row in listed:
+            print('\t'.join(row))
+        return
+    host = os.uname().nodename
+    if not listed:
+        print(text('none', host=host))
+        return
+    print(text('header', host=host))
+    for index, row in enumerate(listed, 1):
+        print(format_row(index, row))
+
+
+def format_row(index: int, row: tuple[str, str, str, str, str]) -> str:
+    name, status, agent, cwd, started = row
+    status = text('attached' if status == 'attached' else 'detached')
+    return f'  {index:>2}  {name:<20} {status:<10} {agent or "-":<7} {started}  {cwd}'
+
+
+def command_pick() -> None:
+    listed = rows()
+    host = os.uname().nodename
+    print(text('header' if listed else 'none', host=host))
+    for index, row in enumerate(listed, 1):
+        print(format_row(index, row))
+    print()
+    while True:
+        try:
+            answer = input(text('prompt' if listed else 'prompt_empty')).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+        if not answer:
+            return
+        if answer == 'n':
+            command_new(None)
+        if answer.isdigit() and 1 <= int(answer) <= len(listed):
+            command_attach(listed[int(answer) - 1][0])
+        print(text('invalid'))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog='astro-session', description=__doc__.split('\n\n')[0])
+    commands = parser.add_subparsers(dest='command', required=True)
+    new = commands.add_parser('new', help='start a session and attach to it')
+    new.add_argument('--dir', help='start directory (default: the current one)')
+    attach_parser = commands.add_parser('attach', help='attach to a session')
+    attach_parser.add_argument('name')
+    commands.add_parser('pick', help='choose a session to attach, or start one')
+    listing = commands.add_parser('list', help='list the sessions')
+    listing.add_argument('--tsv', action='store_true', help='tab-separated output for scripts')
+    args = parser.parse_args()
+    if args.command == 'new':
+        command_new(args.dir)
+    elif args.command == 'attach':
+        command_attach(args.name)
+    elif args.command == 'pick':
+        command_pick()
+    else:
+        command_list(args.tsv)
+
+
+if __name__ == '__main__':
+    main()
