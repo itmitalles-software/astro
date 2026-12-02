@@ -2,7 +2,8 @@
 # Keep the familiar user@host:path$ layout; only change its color roles.
 # PS1 expands later; debian_chroot is an optional value from the system profile.
 # shellcheck disable=SC2016,SC2154
-if [[ $- == *i* && -n ${KITTY_WINDOW_ID-} && ${ASTRO_PROMPT-} != off ]]; then
+# Persistent sessions (astro-session) have no KITTY_WINDOW_ID of their own.
+if [[ $- == *i* && ( -n ${KITTY_WINDOW_ID-} || ( -n ${SHPOOL_SESSION_NAME-} && ${TERM-} == xterm-kitty ) ) && ${ASTRO_PROMPT-} != off ]]; then
     if [[ ${TERM-} == dumb || -n ${NO_COLOR+x} ]]; then
         PS1='${debian_chroot:+($debian_chroot)}\u@\h:\w\$ '
     else

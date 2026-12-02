@@ -13,8 +13,9 @@ import tempfile
 BEGIN = '# >>> Astro greeting >>>'
 END = '# <<< Astro greeting <<<'
 BLOCK = '''# >>> Astro greeting >>>
-# Only Kitty panes source Astro; other terminals are unchanged.
-if [[ -n ${KITTY_WINDOW_ID-} ]]; then
+# Only Kitty panes, and persistent sessions shown in kitty, source Astro;
+# other terminals are unchanged.
+if [[ -n ${KITTY_WINDOW_ID-} || ( -n ${SHPOOL_SESSION_NAME-} && ${TERM-} == xterm-kitty ) ]]; then
     _astro_hook=${KITTY_CONFIG_DIRECTORY:-${XDG_CONFIG_HOME:-$HOME/.config}/kitty}/astro.bash
     [[ ! -r $_astro_hook ]] || source "$_astro_hook"
     unset _astro_hook

@@ -45,7 +45,7 @@ font_dir=$data_dir/fonts/astro-pane-controls
 bin_dir=${ASTRO_BIN_DIRECTORY:-$HOME/.local/bin}
 bashrc=${ASTRO_BASHRC:-$HOME/.bashrc}
 supported=0.49.2
-config_files='kitty.conf window_title_bar.py reload_pane_controls.py astro_clipboard.py astro_remote.py ssh_input.conf astro_intro.py astro.bash astro_prompt.bash sessions/default.conf'
+config_files='kitty.conf window_title_bar.py reload_pane_controls.py astro_clipboard.py astro_remote.py ssh_input.conf astro_sessions.py astro_sessions.conf astro_intro.py astro.bash astro_prompt.bash sessions/default.conf'
 replace_session=${ASTRO_REPLACE_SESSION:-0}
 
 if [ "$mode" = restore ]; then
@@ -61,6 +61,7 @@ if [ "$mode" = restore ]; then
     restore_entry "$config_dir/kitty.app.png" kitty.app.png
     restore_entry "$data_dir/applications/astro.desktop" desktop/astro.desktop
     restore_entry "$bin_dir/astro" bin/astro
+    restore_entry "$bin_dir/astro-session" bin/astro-session
     restore_entry "$data_dir/icons/hicolor/scalable/apps/astro.svg" icons/astro.svg
     for size in 32 64 128 256 512; do
         restore_entry "$data_dir/icons/hicolor/${size}x${size}/apps/astro.png" "icons/astro-$size.png"
@@ -98,12 +99,12 @@ for file in $config_files; do
         exit 1
     fi
 done
-for file in assets/astro.desktop assets/astro.svg bin/astro fonts/AstroPaneControls.ttf tools/install_bash_hook.py; do
+for file in assets/astro.desktop assets/astro.svg bin/astro bin/astro-session fonts/AstroPaneControls.ttf tools/install_bash_hook.py; do
     require_source "$here/$file"
 done
 for size in 32 64 128 256 512; do require_source "$here/assets/astro-$size.png"; done
 # Validate every output, including nested parents, before the first replacement.
-set -- "$config_dir/kitty.app.png" "$data_dir/applications/astro.desktop" "$bin_dir/astro" \
+set -- "$config_dir/kitty.app.png" "$data_dir/applications/astro.desktop" "$bin_dir/astro" "$bin_dir/astro-session" \
     "$data_dir/icons/hicolor/scalable/apps/astro.svg" "$font_dir/AstroPaneControls.ttf"
 for file in $config_files; do
     if [ "$file" = sessions/default.conf ] && [ "$replace_session" != 1 ] && { [ -e "$config_dir/$file" ] || [ -L "$config_dir/$file" ]; }; then
@@ -166,6 +167,7 @@ install_asset() {
 install_asset "$here/assets/astro-128.png" "$config_dir/kitty.app.png" kitty.app.png 644
 install_asset "$here/assets/astro.desktop" "$data_dir/applications/astro.desktop" desktop/astro.desktop 644
 install_asset "$here/bin/astro" "$bin_dir/astro" bin/astro 755
+install_asset "$here/bin/astro-session" "$bin_dir/astro-session" bin/astro-session 755
 install_asset "$here/assets/astro.svg" "$data_dir/icons/hicolor/scalable/apps/astro.svg" icons/astro.svg 644
 for size in 32 64 128 256 512; do
     install_asset "$here/assets/astro-$size.png" "$data_dir/icons/hicolor/${size}x${size}/apps/astro.png" "icons/astro-$size.png" 644
