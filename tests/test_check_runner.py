@@ -53,7 +53,7 @@ class CheckRunnerTests(unittest.TestCase):
     def test_executed_installer_body_is_syntax_checked_not_only_its_wrapper(self):
         with tempfile.TemporaryDirectory() as folder:
             root=self.repository(folder,'clean fixture\n')
-            for name in ('install.sh','bin/astro','config/astro.bash','config/astro_prompt.bash'):
+            for name in ('install.sh','bin/astro','bin/astro-shell','config/astro.bash','config/astro_prompt.bash'):
                 target=root/name
                 target.parent.mkdir(parents=True,exist_ok=True)
                 shutil.copy2(PATH.parents[1]/name,target)

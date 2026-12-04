@@ -1,0 +1,81 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Astro's terminal shell: every new pane is a persistent session (astro-session
+# on shpool) that survives closing the pane, kitty or the SSH connection.
+#
+# Sessions live on the host in ~/.config/kitty/astro_session_host (an ssh
+# destination) or on this machine. After a dropped connection (suspend, Wi-Fi)
+# the pane reconnects to its session by itself. Without shpool here and without
+# a session host, or with ASTRO_SESSIONS=off, it is a plain login shell.
+
+plain_shell() {
+    [ -z "${1-}" ] || printf '%s\n' "$1" >&2
+    if [ -x /bin/bash ]; then
+        exec /bin/bash --login
+    fi
+    exec "${SHELL:-/bin/sh}" -l
+}
+
+say() {
+    case ${LC_ALL:-${LC_MESSAGES:-${LANG-}}} in
+        de*) printf '%s\n' "$1" ;;
+        *) printf '%s\n' "$2" ;;
+    esac
+}
+
+[ "${ASTRO_SESSIONS-}" != off ] || plain_shell
+
+config=${KITTY_CONFIG_DIRECTORY:-${XDG_CONFIG_HOME:-$HOME/.config}/kitty}
+host=
+if [ -r "$config/astro_session_host" ]; then
+    host=$(sed -n '/^[[:space:]]*#/d; /[^[:space:]]/{s/[[:space:]]//g;p;q;}' "$config/astro_session_host")
+fi
+case "$host" in
+    localhost | "$(hostname)" | "$(hostname -s)") host= ;;
+esac
+
+# Name the session after this directory, unique enough without asking the host.
+base=$(printf '%s' "$(basename "$PWD")" | tr -c 'A-Za-z0-9_.-' '-' | cut -c1-24)
+[ "$PWD" != "$HOME" ] || base=home
+suffix=$(od -An -N2 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')
+name=${base:-session}-${suffix:-$$}
+
+if [ -z "$host" ]; then
+    program=$HOME/.local/bin/astro-session
+    shpool=$(command -v shpool || printf '%s' "$HOME/.cargo/bin/shpool")
+    [ -x "$program" ] && [ -x "$shpool" ] || plain_shell
+    started=$(date +%s)
+    "$program" new --dir "$PWD" --name "$name"
+    status=$?
+    # A session that fails to start must not leave the user without a shell.
+    if [ "$status" -ne 0 ] && [ $(($(date +%s) - started)) -lt 3 ]; then
+        plain_shell "$(say 'Session nicht verfügbar, normale Shell.' 'Session unavailable, plain shell.')"
+    fi
+    exit "$status"
+fi
+
+# $HOME expands on the session host.
+# shellcheck disable=SC2016
+remote_program='"$HOME"/.local/bin/astro-session'
+quoted_dir=$(printf '%s' "$PWD" | sed "s/'/'\\\\''/g")
+command="$remote_program new --dir '$quoted_dir' --name '$name'"
+connected=
+while :; do
+    started=$(date +%s)
+    # ServerAlive notices a dead connection within about 45 seconds.
+    ssh -t -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "$host" "$command"
+    status=$?
+    # ssh exits 255 only for its own failures; anything else ends the session.
+    [ "$status" -eq 255 ] || exit "$status"
+    [ $(($(date +%s) - started)) -lt 5 ] || connected=1
+    if [ -z "$connected" ]; then
+        plain_shell "$(say "$host nicht erreichbar, normale Shell auf $(hostname)." "$host unreachable, plain shell on $(hostname).")"
+    fi
+    # Reconnect to this pane's session; it kept running on the host.
+    command="$remote_program attach '$name'"
+    say "Verbindung zu $host unterbrochen, verbinde neu … (Ctrl+C: normale Shell)" \
+        "Connection to $host lost, reconnecting … (Ctrl+C: plain shell)"
+    trap 'plain_shell' INT
+    sleep 5
+    trap - INT
+done

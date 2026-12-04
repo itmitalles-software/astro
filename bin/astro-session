@@ -7,10 +7,13 @@ pane on this machine or on another one (over ssh) can pick it up again.
 Astro's Ctrl+Alt+S and Ctrl+Alt+Shift+S run this program, locally or on the
 host named in ~/.config/kitty/astro_session_host.
 
-  astro-session new [--dir DIR]   start a session (named after DIR) and attach
+  astro-session new [--dir DIR] [--name NAME]
+                                  start a session (named after DIR) and attach;
+                                  with NAME, attach to it if it already exists
   astro-session attach NAME       attach, taking it over from another pane
   astro-session pick              choose a session to attach, or start one
   astro-session list [--tsv]      list the sessions on this machine
+  astro-session prune [--hours H] end detached sessions idle at the prompt
 """
 from __future__ import annotations
 
@@ -151,12 +154,48 @@ def new_name(directory: str, taken: set[str]) -> str:
     return f'{base}-{number}'
 
 
-def command_new(directory: str | None) -> None:
+def command_new(directory: str | None, name: str | None = None) -> None:
     directory = directory if directory and Path(directory).is_dir() else os.getcwd()
     if not Path(directory).is_dir():
         directory = str(Path.home())
-    name = new_name(directory, {session['name'] for session in sessions()})
-    attach(name, None, ['--dir', directory])
+    taken = {session['name'] for session in sessions()}
+    if name:
+        name = re.sub(r'[^A-Za-z0-9_.-]+', '-', name).strip('-.')[:40] or None
+    if name and name in taken:
+        # A pane reconnecting after a dropped connection, or opening twice.
+        command_attach(name)
+    attach(name or new_name(directory, taken), None, ['--dir', directory])
+
+
+def has_children(pid: int | None) -> bool:
+    """True if the session shell runs anything, in the foreground or background."""
+    if not pid:
+        return True
+    try:
+        return any((task / 'children').read_text().split()
+                   for task in Path(f'/proc/{pid}/task').iterdir())
+    except OSError:
+        return True
+
+
+def idle_sessions(hours: float, now_ms: float | None = None) -> list[str]:
+    """Detached sessions whose shell has waited at the prompt for HOURS."""
+    now_ms = now_ms if now_ms is not None else time.time() * 1000
+    idle = []
+    for session in sessions():
+        if str(session.get('status', '')).lower() == 'attached':
+            continue
+        since = session.get('last_disconnected_at_unix_ms') or session.get('started_at_unix_ms') or now_ms
+        if now_ms - since >= hours * 3600_000 and not has_children(session.get('shell_pid')):
+            idle.append(session['name'])
+    return idle
+
+
+def command_prune(hours: float, dry_run: bool) -> None:
+    for name in idle_sessions(hours):
+        print(name)
+        if not dry_run:
+            subprocess.run([shpool(), 'kill', name], check=False)
 
 
 def command_attach(name: str) -> None:
@@ -225,18 +264,24 @@ def main() -> None:
     commands = parser.add_subparsers(dest='command', required=True)
     new = commands.add_parser('new', help='start a session and attach to it')
     new.add_argument('--dir', help='start directory (default: the current one)')
+    new.add_argument('--name', help='session name; attaches if it exists already')
     attach_parser = commands.add_parser('attach', help='attach to a session')
     attach_parser.add_argument('name')
     commands.add_parser('pick', help='choose a session to attach, or start one')
     listing = commands.add_parser('list', help='list the sessions')
     listing.add_argument('--tsv', action='store_true', help='tab-separated output for scripts')
+    prune = commands.add_parser('prune', help='end detached sessions idle at the prompt')
+    prune.add_argument('--hours', type=float, default=6.0, help='detached for at least (default 6)')
+    prune.add_argument('--dry-run', action='store_true', help='only print the names')
     args = parser.parse_args()
     if args.command == 'new':
-        command_new(args.dir)
+        command_new(args.dir, args.name)
     elif args.command == 'attach':
         command_attach(args.name)
     elif args.command == 'pick':
         command_pick()
+    elif args.command == 'prune':
+        command_prune(args.hours, args.dry_run)
     else:
         command_list(args.tsv)
 
