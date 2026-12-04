@@ -62,6 +62,7 @@ if [ "$mode" = restore ]; then
     restore_entry "$data_dir/applications/astro.desktop" desktop/astro.desktop
     restore_entry "$bin_dir/astro" bin/astro
     restore_entry "$bin_dir/astro-session" bin/astro-session
+    restore_entry "$bin_dir/astro-shell" bin/astro-shell
     restore_entry "$data_dir/icons/hicolor/scalable/apps/astro.svg" icons/astro.svg
     for size in 32 64 128 256 512; do
         restore_entry "$data_dir/icons/hicolor/${size}x${size}/apps/astro.png" "icons/astro-$size.png"
@@ -99,12 +100,12 @@ for file in $config_files; do
         exit 1
     fi
 done
-for file in assets/astro.desktop assets/astro.svg bin/astro bin/astro-session fonts/AstroPaneControls.ttf tools/install_bash_hook.py; do
+for file in assets/astro.desktop assets/astro.svg bin/astro bin/astro-session bin/astro-shell fonts/AstroPaneControls.ttf tools/install_bash_hook.py; do
     require_source "$here/$file"
 done
 for size in 32 64 128 256 512; do require_source "$here/assets/astro-$size.png"; done
 # Validate every output, including nested parents, before the first replacement.
-set -- "$config_dir/kitty.app.png" "$data_dir/applications/astro.desktop" "$bin_dir/astro" "$bin_dir/astro-session" \
+set -- "$config_dir/kitty.app.png" "$data_dir/applications/astro.desktop" "$bin_dir/astro" "$bin_dir/astro-session" "$bin_dir/astro-shell" \
     "$data_dir/icons/hicolor/scalable/apps/astro.svg" "$font_dir/AstroPaneControls.ttf"
 for file in $config_files; do
     if [ "$file" = sessions/default.conf ] && [ "$replace_session" != 1 ] && { [ -e "$config_dir/$file" ] || [ -L "$config_dir/$file" ]; }; then
@@ -168,6 +169,7 @@ install_asset "$here/assets/astro-128.png" "$config_dir/kitty.app.png" kitty.app
 install_asset "$here/assets/astro.desktop" "$data_dir/applications/astro.desktop" desktop/astro.desktop 644
 install_asset "$here/bin/astro" "$bin_dir/astro" bin/astro 755
 install_asset "$here/bin/astro-session" "$bin_dir/astro-session" bin/astro-session 755
+install_asset "$here/bin/astro-shell" "$bin_dir/astro-shell" bin/astro-shell 755
 install_asset "$here/assets/astro.svg" "$data_dir/icons/hicolor/scalable/apps/astro.svg" icons/astro.svg 644
 for size in 32 64 128 256 512; do
     install_asset "$here/assets/astro-$size.png" "$data_dir/icons/hicolor/${size}x${size}/apps/astro.png" "icons/astro-$size.png" 644

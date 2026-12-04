@@ -207,5 +207,92 @@ class SessionShellHookTests(unittest.TestCase):
         self.assertTrue(result.stdout.decode().endswith("trap -- 'true' DEBUG\n"), result.stdout)
 
 
+
+class SessionByDefaultTests(unittest.TestCase):
+    def test_named_new_attaches_when_the_session_exists(self):
+        listed = [{'name': 'web-ab12', 'shell_pid': 1}]
+        with patch.object(session, 'sessions', return_value=listed), \
+                patch.object(session, 'command_attach', side_effect=SystemExit(0)) as attach_existing, \
+                patch.object(session, 'attach') as attach_new:
+            with self.assertRaises(SystemExit):
+                session.command_new('/tmp', 'web-ab12')
+        attach_existing.assert_called_once_with('web-ab12')
+        attach_new.assert_not_called()
+        with patch.object(session, 'sessions', return_value=listed), \
+                patch.object(session, 'attach') as attach_new:
+            session.command_new('/tmp', 'other {x}')
+        self.assertEqual(attach_new.call_args.args[0], 'other-x')
+
+    def test_prune_only_takes_long_detached_sessions_idle_at_the_prompt(self):
+        hour = 3600_000
+        now = 100 * hour
+        listed = [
+            {'name': 'idle', 'status': 'Disconnected', 'last_disconnected_at_unix_ms': now - 7 * hour, 'shell_pid': 1},
+            {'name': 'agent', 'status': 'Disconnected', 'last_disconnected_at_unix_ms': now - 7 * hour, 'shell_pid': 2},
+            {'name': 'recent', 'status': 'Disconnected', 'last_disconnected_at_unix_ms': now - hour, 'shell_pid': 3},
+            {'name': 'open', 'status': 'Attached', 'last_disconnected_at_unix_ms': now - 9 * hour, 'shell_pid': 4},
+            {'name': 'never', 'status': 'Disconnected', 'started_at_unix_ms': now - 8 * hour, 'shell_pid': 5},
+        ]
+        with patch.object(session, 'sessions', return_value=listed), \
+                patch.object(session, 'has_children', side_effect=lambda pid: pid == 2):
+            self.assertEqual(session.idle_sessions(6, now), ['idle', 'never'])
+        self.assertTrue(session.has_children(None))
+        self.assertTrue(session.has_children(os.getpid()) in (True, False))
+
+
+class AstroShellTests(unittest.TestCase):
+    def run_shell(self, ssh_script=None, host='box.example', extra=None, stdin='echo PLAIN-SHELL\n'):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'kitty').mkdir()
+            if host is not None:
+                (root / 'kitty/astro_session_host').write_text(f'# sessions\n{host}\n')
+            (root / 'bin').mkdir()
+            log = root / 'ssh.log'
+            if ssh_script is not None:
+                ssh = root / 'bin/ssh'
+                ssh.write_text('#!/bin/sh\n'
+                               f'n=$(($(cat "{root}/count" 2>/dev/null || echo 0) + 1)); echo $n > "{root}/count"\n'
+                               f'for a; do last=$a; done; echo "$last" >> "{log}"\n' + ssh_script)
+                ssh.chmod(0o755)
+            env = dict(os.environ, PATH=f'{root}/bin:{os.environ["PATH"]}', KITTY_CONFIG_DIRECTORY=str(root / 'kitty'),
+                       HOME=str(root), LANG='en_US.UTF-8')
+            env.pop('ASTRO_SESSIONS', None)
+            env.update(extra or {})
+            result = subprocess.run(['/bin/sh', str(ROOT / 'bin/astro-shell')], input=stdin, env=env,
+                                    capture_output=True, text=True, timeout=30, cwd=folder)
+            calls = log.read_text().splitlines() if log.exists() else []
+            return result, calls
+
+    def test_opt_out_and_missing_shpool_give_the_plain_login_shell(self):
+        for extra, host in (({'ASTRO_SESSIONS': 'off'}, 'box.example'), ({}, None)):
+            with self.subTest(extra=extra, host=host):
+                result, calls = self.run_shell(host=host, extra=extra)
+                self.assertIn('PLAIN-SHELL', result.stdout)
+                self.assertEqual(calls, [])
+
+    def test_unreachable_host_falls_back_to_a_local_shell(self):
+        result, calls = self.run_shell('exit 255\n')
+        self.assertIn('box.example unreachable', result.stdout + result.stderr)
+        self.assertIn('PLAIN-SHELL', result.stdout)
+        self.assertEqual(len(calls), 1)
+        self.assertRegex(calls[0], r"astro-session new --dir '.*' --name '[A-Za-z0-9_.-]+-[0-9a-f]+'$")
+
+    def test_dropped_connection_reattaches_the_same_session(self):
+        # First connection lasts 6 s and drops, the second attempt fails, the third works.
+        script = 'case $n in 1) sleep 6; exit 255 ;; 2) exit 255 ;; *) exit 0 ;; esac\n'
+        result, calls = self.run_shell(script)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(len(calls), 3)
+        name = calls[0].rsplit("--name '", 1)[1].rstrip("'")
+        self.assertEqual(calls[1:], [f'"$HOME"/.local/bin/astro-session attach \'{name}\''] * 2)
+        self.assertIn('reconnecting', result.stdout)
+
+    def test_session_exit_status_closes_the_pane(self):
+        result, calls = self.run_shell('exit 3\n')
+        self.assertEqual(result.returncode, 3)
+        self.assertNotIn('PLAIN-SHELL', result.stdout)
+
+
 if __name__ == '__main__':
     unittest.main()
