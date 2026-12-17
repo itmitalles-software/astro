@@ -39,9 +39,9 @@ TEXT = {
         'header': 'Sessions auf {host}:',
         'attached': 'verbunden',
         'detached': 'frei',
-        'prompt': 'Nummer wählen · n = neue Session · Enter = abbrechen: ',
-        'prompt_empty': 'n = neue Session · Enter = abbrechen: ',
-        'invalid': 'Bitte eine Nummer aus der Liste, n oder Enter.',
+        'prompt': 'Nummer wählen · Enter = neue Session · c = abbrechen: ',
+        'prompt_empty': 'Enter = neue Session · c = abbrechen: ',
+        'invalid': 'Bitte eine Nummer aus der Liste, Enter oder c.',
     },
     'en': {
         'missing': 'astro-session: shpool is missing. Install it with: cargo install shpool '
@@ -52,9 +52,9 @@ TEXT = {
         'header': 'Sessions on {host}:',
         'attached': 'attached',
         'detached': 'free',
-        'prompt': 'Pick a number · n = new session · Enter = cancel: ',
-        'prompt_empty': 'n = new session · Enter = cancel: ',
-        'invalid': 'Please enter a number from the list, n or Enter.',
+        'prompt': 'Pick a number · Enter = new session · c = cancel: ',
+        'prompt_empty': 'Enter = new session · c = cancel: ',
+        'invalid': 'Please enter a number from the list, Enter or c.',
     },
 }
 
@@ -250,9 +250,9 @@ def command_pick() -> None:
         except (EOFError, KeyboardInterrupt):
             print()
             return
-        if not answer:
+        if answer == 'c':
             return
-        if answer == 'n':
+        if answer in ('', 'n'):
             command_new(None)
         if answer.isdigit() and 1 <= int(answer) <= len(listed):
             command_attach(listed[int(answer) - 1][0])
