@@ -32,6 +32,10 @@ class PromptTests(unittest.TestCase):
         self.assertTrue(prompt.endswith(r'\[\e[0m\] '))
         self.assertIn(r'\e]0;', prompt)
 
+    def test_prompt_switches_off_leaked_input_reporting(self):
+        prompt = self.prompt()
+        self.assertTrue(prompt.startswith(r'\[\e[?1000;1002;1003;1004;1005;1006;1015;1016l\e[=0;1u\]'))
+
     def test_non_kitty_and_opt_out_leave_prompt_unchanged(self):
         self.assertEqual(self.prompt(KITTY_WINDOW_ID=''), 'original')
         self.assertEqual(self.prompt(ASTRO_PROMPT='off'), 'original')
