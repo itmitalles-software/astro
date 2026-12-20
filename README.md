@@ -61,7 +61,10 @@ purple username (`#a76fc1`), grey `@` and colon (`#9a968f`), golden hostname
 the GNOME Soft ANSI palette and the neutral `#191919` background.
 This is scoped to interactive Kitty Bash sessions; other terminals
 are unchanged. Readline wrapping and kitty's native shell integration remain
-intact. In interactive Kitty shells where `TERM` is `xterm-kitty`, Astro also
+intact. kitty adds that integration only to a shell it starts itself, so
+`astro.bash` loads it for shells started by `astro-shell` and for session
+shells: prompt marks work, and a new pane opens in the session's current
+directory. Set `ASTRO_SHELL_INTEGRATION=off` to skip it. In interactive Kitty shells where `TERM` is `xterm-kitty`, Astro also
 defines a lightweight `nvtop` wrapper (`TERM=xterm-256color`) unless you already
 define `nvtop`, so capability-enabled `nvtop` binaries (`cap_perfmon`) work when
 `xterm-kitty` is not installed in system-wide terminfo. Set `ASTRO_PROMPT=off`

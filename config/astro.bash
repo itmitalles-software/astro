@@ -56,3 +56,22 @@ if [[ $- == *i* && -n ${SHPOOL_SESSION_NAME-} && ${TERM-} == xterm-kitty ]]; the
     fi
     unset _astro_session_hook
 fi
+# kitty adds its shell integration (prompt marks, the directory for new panes,
+# the title) only to a shell it starts itself. astro-shell starts this shell and
+# shpool starts a session's, so load it here. A shell kitty did start is left
+# alone: its integration is still loading (kitty_bash_inject) or already there.
+if [[ $- == *i* && -z ${BASH_EXECUTION_STRING-} && ${ASTRO_SHELL_INTEGRATION-} != off && -z ${kitty_bash_inject-} \
+      && ( -n ${KITTY_WINDOW_ID-} || ( -n ${SHPOOL_SESSION_NAME-} && ${TERM-} == xterm-kitty ) ) ]] \
+      && ! [[ -v '_ksi_prompt[sourced]' ]]; then
+    # A session shell has no KITTY_INSTALLATION_DIR; Astro's kitty lives in ~/.local.
+    for _astro_kitty in "${KITTY_INSTALLATION_DIR-}" "$HOME/.local/kitty.app/lib/kitty" /usr/lib/kitty; do
+        if [[ -n $_astro_kitty && -r $_astro_kitty/shell-integration/bash/kitty.bash ]]; then
+            KITTY_SHELL_INTEGRATION=${KITTY_SHELL_INTEGRATION:-enabled}
+            # The path depends on where kitty is installed.
+            # shellcheck disable=SC1091
+            source "$_astro_kitty/shell-integration/bash/kitty.bash"
+            break
+        fi
+    done
+    unset _astro_kitty
+fi
