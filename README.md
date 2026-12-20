@@ -16,11 +16,11 @@ a dark forehead M, a pink nose and a cream ruff. In the owner's front-facing
 reference, the missing/closed eye is on the viewer's left and the single open
 pale green eye is on the viewer's right. The icon and both ASCII cat poses keep
 that exact orientation; do not mirror them. The cat stays minimal, without
-detailed whiskers or cheek stripes. Its background is a terminal window with
-only slightly rounded corners (16px radius on a 512px canvas), a title bar and
-a small prompt. The entire cat head sits 24 SVG units lower beneath the title
-bar. GNOME palette colors connect the frame and wordmark to the terminal;
-the cat retains its natural fur and eye colors.
+detailed whiskers or cheek stripes. The app icon is the head alone on a
+transparent background, without a frame: centered and 448 of 512 canvas units
+tall, so it sits at the same optical size as other desktop app icons in a dock.
+GNOME palette colors connect the wordmark to the terminal; the cat retains its
+natural fur and eye colors.
 Reference photographs are personal and are not distributed in this repository.
 
 New Bash terminal panes greet you with an animated cat action: First contact,

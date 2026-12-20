@@ -8,20 +8,19 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class BrandTests(unittest.TestCase):
-    def test_minimal_icon_has_one_explicit_eye_on_reference_side(self):
+    def test_head_only_icon_has_one_explicit_eye_on_reference_side(self):
         svg = ET.parse(ROOT/'assets/astro.svg').getroot()
         shapes = [node for node in svg.iter() if node.tag.rsplit('}', 1)[-1] in {'path','rect','circle','ellipse','polygon'}]
-        self.assertLessEqual(len(shapes), 12, 'keep the cat simple, with only a minimal terminal frame')
-        window = svg.find(".//*[@id='terminal-window']")
-        self.assertIsNotNone(window, 'logo background must look like a terminal window')
-        assert window is not None
-        self.assertLessEqual(float(window.get('rx','999')), 20, 'corners must only be slightly rounded')
-        self.assertIsNotNone(svg.find(".//*[@id='terminal-titlebar']"))
-        self.assertIsNotNone(svg.find(".//*[@id='terminal-prompt']"))
+        self.assertLessEqual(len(shapes), 8, 'keep the cat simple')
+        for name in ('terminal-window', 'terminal-titlebar', 'terminal-divider', 'terminal-prompt'):
+            self.assertIsNone(svg.find(f".//*[@id='{name}']"), 'the app icon is the head alone, without a terminal frame')
         head = svg.find(".//*[@id='cat-head']")
         self.assertIsNotNone(head, 'position the entire cat head as one group')
         assert head is not None
-        self.assertEqual(head.get('transform'), 'translate(0 24)')
+        self.assertEqual(list(svg), [node for node in svg if node.tag.rsplit('}', 1)[-1] in {'title', 'desc'}] + [head],
+                         'nothing is drawn outside the head group')
+        # Centered, 448 of 512 units tall: the optical size of other desktop app icons.
+        self.assertEqual(head.get('transform'), 'translate(256 256) scale(1.31) translate(-256 -255)')
         self.assertIsNotNone(head.find(".//*[@id='eye-open-viewer-right']"))
         opened = svg.find(".//*[@id='eye-open-viewer-right']")
         closed = svg.find(".//*[@id='eye-closed-viewer-left']")
