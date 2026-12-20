@@ -30,6 +30,10 @@ def main():
         home=folder/'home';home.mkdir()
         (home/'.bashrc').write_text('source "$KITTY_CONFIG_DIRECTORY/astro.bash"\n')
         (home/'.profile').write_text('[ ! -r "$HOME/.bashrc" ] || . "$HOME/.bashrc"\n')
+        # kitty.conf starts ~/.local/bin/astro-shell; without astro-session in this
+        # private home it falls back to a plain login shell.
+        shell=home/'.local/bin/astro-shell';shell.parent.mkdir(parents=True)
+        shutil.copy2(ROOT/'bin/astro-shell',shell);shell.chmod(0o755)
         data=folder/'data';font_dir=data/'fonts/astro';font_dir.mkdir(parents=True)
         shutil.copy2(ROOT/'fonts/AstroPaneControls.ttf',font_dir/'AstroPaneControls.ttf')
         with (folder/'log').open('wb') as log:
@@ -43,8 +47,7 @@ def main():
                 display=':'+x.stdout.readline().decode().strip()
                 env=dict(os.environ,DISPLAY=display,WAYLAND_DISPLAY='',HOME=str(home),XDG_DATA_HOME=str(data),KITTY_CONFIG_DIRECTORY=str(config),ASTRO_ANIMATION='off',ASTRO_QA_ISOLATED='1',HISTFILE=str(folder/'history'),XDG_CACHE_HOME=str(folder/'cache'))
                 socket='unix:'+str(folder/'kitty.sock')
-                # shell=. : kitty.conf starts astro-shell, but kitty adds its shell integration (at_prompt) only to a shell it starts itself.
-                kitty=subprocess.Popen([args.kitty,'--config',str(config/'kitty.conf'),'--listen-on',socket,'--working-directory',str(cwd),'-o','startup_session=none','-o','shell=.','-o','allow_remote_control=yes','-o','remember_window_size=no','-o','initial_window_width=1200','-o','initial_window_height=800','-o','font_size=10'],env=env,stdout=log,stderr=log)
+                kitty=subprocess.Popen([args.kitty,'--config',str(config/'kitty.conf'),'--listen-on',socket,'--working-directory',str(cwd),'-o','startup_session=none','-o','allow_remote_control=yes','-o','remember_window_size=no','-o','initial_window_width=1200','-o','initial_window_height=800','-o','font_size=10'],env=env,stdout=log,stderr=log)
                 def remote(*command):
                     result=subprocess.run([args.kitty,'@','--to',socket,*map(str,command)],env=env,capture_output=True,timeout=6)
                     if result.returncode:raise AssertionError(result.stderr.decode())
