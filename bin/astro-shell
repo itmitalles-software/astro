@@ -43,7 +43,9 @@ name=${base:-session}-${suffix:-$$}
 if [ -z "$host" ]; then
     program=$HOME/.local/bin/astro-session
     shpool=$(command -v shpool || printf '%s' "$HOME/.cargo/bin/shpool")
-    [ -x "$program" ] && [ -x "$shpool" ] || plain_shell
+    if ! [ -x "$program" ] || ! [ -x "$shpool" ]; then
+        plain_shell
+    fi
     started=$(date +%s)
     "$program" new --dir "$PWD" --name "$name"
     status=$?
