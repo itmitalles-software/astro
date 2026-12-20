@@ -48,7 +48,8 @@ def main():
                 display=':'+x.stdout.readline().decode().strip()
                 env=dict(os.environ,HOME=str(home),DISPLAY=display,WAYLAND_DISPLAY='',XDG_DATA_HOME=str(data),XDG_CACHE_HOME=str(folder/'cache'),KITTY_CONFIG_DIRECTORY=str(config),ASTRO_ANIMATION='off',ASTRO_QA_ISOLATED='1',HISTFILE=str(folder/'history'))
                 socket='unix:'+str(folder/'kitty.sock')
-                kitty=subprocess.Popen([args.kitty,'--config',str(config/'kitty.conf'),'--listen-on',socket,'--working-directory',str(project),'-o','startup_session=none','-o','allow_remote_control=socket-only','-o','remember_window_size=no','-o','initial_window_width=1440','-o','initial_window_height=760','-o','font_size=12','-o','background_opacity=1','-o','hide_window_decorations=yes'],env=env,stdout=log,stderr=log)
+                # shell=. : kitty.conf starts astro-shell, but kitty adds its shell integration (at_prompt) only to a shell it starts itself.
+                kitty=subprocess.Popen([args.kitty,'--config',str(config/'kitty.conf'),'--listen-on',socket,'--working-directory',str(project),'-o','startup_session=none','-o','shell=.','-o','allow_remote_control=socket-only','-o','remember_window_size=no','-o','initial_window_width=1440','-o','initial_window_height=760','-o','font_size=12','-o','background_opacity=1','-o','hide_window_decorations=yes'],env=env,stdout=log,stderr=log)
                 def remote(*command):
                     result=subprocess.run([args.kitty,'@','--to',socket,*map(str,command)],env=env,capture_output=True,timeout=8)
                     if result.returncode:raise RuntimeError(result.stderr.decode())
