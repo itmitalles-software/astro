@@ -22,7 +22,7 @@ class GnomeThemeTests(unittest.TestCase):
         self.assertEqual(options['background'], '#191919', 'preserve the original neutral background')
         self.assertEqual(options['active_border_color'], colors[12])
         self.assertNotIn('bold_text_in_bright_colors', options, 'not a supported Kitty option')
-        self.assertEqual(options['shell'], '/bin/bash --login')
+        self.assertEqual(options['shell'], '${HOME}/.local/bin/astro-shell')
         self.assertIn('splits:', options['enabled_layouts'])
         def luminance(color):
             channels = [int(color[i:i+2],16)/255 for i in (1,3,5)]

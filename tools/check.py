@@ -38,7 +38,7 @@ def check_shell_sources(shellcheck):
     with tempfile.TemporaryDirectory(prefix='astro-shell-check-') as folder:
         installer=Path(folder)/'astro-install-body.sh'
         installer.write_text('#!/bin/sh\nset -eu\n'+body+'\n')
-        files=['install.sh','bin/astro',str(installer),'config/astro.bash','config/astro_prompt.bash']
+        files=['install.sh','bin/astro','bin/astro-shell',str(installer),'config/astro.bash','config/astro_prompt.bash']
         for file in files[:3]:run(['/bin/sh','-n',file])
         for file in files[3:]:run(['/bin/bash','-n',file])
         if shellcheck:run([shellcheck,*files])

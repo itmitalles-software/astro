@@ -34,7 +34,7 @@ _AGENTS = {
 }
 _AGENT_CACHE_SECONDS = 2.0
 # Foreground processes of a pane attached to a persistent session (astro-session).
-_SESSION_CLIENTS = ("shpool", "ssh")
+_SESSION_CLIENTS = ("shpool", "ssh", "astro-shell")
 # Marks the session name in the title: the shell keeps running when the pane closes.
 _SESSION_GLYPH = "\u21bb"
 _UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)

@@ -92,8 +92,8 @@ right edge or a full-width row at its bottom, respectively, scaling the existing
 layout while preserving its proportions.
 Move between terminals with `Alt+arrow keys` (or `Alt+Shift+arrow keys`), jump to
 one with `Alt+1` … `Alt+9`, or pick one by label with `Ctrl+Shift+Space`.
-`Ctrl+Alt+S` opens a terminal on a new persistent session and `Ctrl+Alt+Shift+S`
-picks up a running one (see Persistent sessions below).
+New terminals are persistent sessions, `Ctrl+Alt+N` opens a plain one, and
+`Ctrl+Alt+Shift+S` picks up a running session (see Persistent sessions below).
 New terminals inherit the clicked pane's working directory. Only the "Codex below"
 launcher button is removed; running Codex panes and their title badges remain unchanged.
 
@@ -159,19 +159,22 @@ without restarting the terminal.
   an error and pastes nothing. Only the outermost `ssh` is known, so with nested
   sessions the image lands on the first host. `config/ssh_input.conf` with both
   kittens can be included from a kitty that does not use Astro.
-- **Persistent sessions:** Ctrl+Alt+S opens a pane on a new session,
-  Ctrl+Alt+Shift+S opens a pane that lists the running sessions to pick one up
-  (or start one). A session's shell keeps running when its pane, kitty or the
-  SSH connection closes, for example when the laptop you work from shuts down,
-  and any pane picks it up again with its screen restored; picking up a session
-  shown elsewhere takes it over. Sessions live on the machine named in
-  `astro_session_host` next to `kitty.conf` (an ssh destination such as
-  `base`), or on this machine when the file is missing or names it, so a laptop
-  and the workstation see the same sessions. The pane header shows the session
-  name after ↻ and the agent CLI running in it, which the session shell
-  reports as a kitty user variable. See [Persistent sessions](#persistent-sessions)
-  for the one-time setup; `config/astro_sessions.conf` with `astro_sessions.py`
-  can be included from a kitty that does not use Astro.
+- **Persistent sessions:** every new terminal (startup window, Ctrl+Shift+Enter,
+  `+→`/`+↓`) is a session whose shell keeps running when its pane, kitty or
+  the SSH connection closes, for example when the laptop you work from
+  suspends; Ctrl+Alt+N opens a plain terminal instead. After a dropped
+  connection a pane reconnects to its session by itself. Ctrl+Alt+Shift+S opens
+  a pane that lists the running sessions to pick one up (or start one), with
+  the screen restored; picking up a session shown elsewhere takes it over.
+  Sessions live on the machine named in `astro_session_host` next to
+  `kitty.conf` (an ssh destination such as `base`), or on this machine, so a
+  laptop and the workstation see the same sessions. The pane header shows the
+  session name after ↻ and the agent CLI running in it. Without shpool and
+  without a session host, terminals stay plain login shells; `env
+  ASTRO_SESSIONS=off` in `kitty.conf` keeps them plain. See
+  [Persistent sessions](#persistent-sessions) for the one-time setup;
+  `config/astro_sessions.conf` with `astro_sessions.py` can be included from a
+  kitty that does not use Astro.
 
 Screenshots stay in `${XDG_CACHE_HOME:-~/.cache}/astro/clipboard` with private
 permissions. When saving a new screenshot, Astro retains up to 50 recent
@@ -328,6 +331,10 @@ On another machine, write the ssh destination into
 The session machine needs `astro-session` in `~/.local/bin`, as the installer
 puts it. On the command line, `astro-session list` shows the sessions and
 `shpool kill NAME` ends one; typing `exit` in a session ends it as well.
+Closing a pane leaves its session running, so `astro-session prune` ends
+sessions that have been detached for six hours (`--hours`) while their shell
+waits at the prompt with no running program; run it from a timer on the
+session machine. Sessions with a running agent or job are never pruned.
 
 ## Brand assets
 
