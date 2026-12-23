@@ -324,7 +324,11 @@ printf '%s\n' 'prompt_prefix = ""' \
 starts its daemon on first use. To keep the daemon independent of the first
 terminal, run it as a user service with socket activation (units in the shpool
 repository, `ExecStart=%h/.cargo/bin/shpool daemon`) with
-`loginctl enable-linger "$USER"`, and add `nodaemonize = true`. Programs in a
+`loginctl enable-linger "$USER"`, and add `nodaemonize = true`. Set
+`OOMPolicy=continue` under `[Service]` in `shpool.service`, because every
+session shares that unit and systemd's default (`stop`) ends all of them when
+the kernel OOM killer kills a single process (`systemctl --user daemon-reload`
+applies it without restarting the service). Programs in a
 session see `TERM=xterm-kitty`; when the machine has no kitty terminfo
 (`infocmp xterm-kitty` fails), install it from a kitty pane with
 `infocmp -a xterm-kitty | tic -x -o ~/.terminfo /dev/stdin`.
