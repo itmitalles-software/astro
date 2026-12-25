@@ -132,6 +132,56 @@ class ClipboardTests(unittest.TestCase):
         boss.show_error.assert_called_once()
         window.paste_with_actions.assert_not_called()
 
+    def test_jpeg_and_webp_magic_validation_and_png_preference(self):
+        spec = importlib.util.spec_from_file_location('astro_clipboard_multi', ROOT / 'config/astro_clipboard.py')
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        jpeg = b'\xff\xd8\xff\xe0' + b'jpeg-body'
+        webp = b'RIFF\x10\x00\x00\x00WEBP' + b'vp8-body'
+        png = b'\x89PNG\r\n\x1a\n' + b'png-body'
+        cases = [
+            (b'image/jpeg\n', jpeg, '.jpg', jpeg),
+            (b'image/webp\n', webp, '.webp', webp),
+            (b'image/jpeg\nimage/png\n', png, '.png', png),
+            (b'image/jpeg\n', b'not-jpeg', None, None),
+            (b'image/webp\n', b'RIFF0000AVI ', None, None),
+        ]
+        for types, data, suffix, expected in cases:
+            with self.subTest(types=types, suffix=suffix), tempfile.TemporaryDirectory() as cache, \
+                    patch.dict(os.environ, XDG_CACHE_HOME=cache, WAYLAND_DISPLAY='wayland-0'), \
+                    patch.object(module, 'read_bounded', side_effect=[types, data]):
+                result = module.clipboard_image()
+                if suffix is None:
+                    self.assertEqual(result, '')
+                    self.assertEqual(list(Path(cache).iterdir()), [])
+                else:
+                    saved = Path(result)
+                    self.assertEqual(saved.suffix, suffix)
+                    self.assertEqual(saved.read_bytes(), expected)
+
+    def test_prune_handles_mixed_png_jpg_webp_files(self):
+        import time
+        spec = importlib.util.spec_from_file_location('astro_clipboard_prune', ROOT / 'config/astro_clipboard.py')
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / 'astro' / 'clipboard'
+            cache_dir.mkdir(parents=True, mode=0o700)
+            now = time.time()
+            for i in range(52):
+                ext = ('.png', '.jpg', '.webp')[i % 3]
+                item = cache_dir / f'screenshot-{i:03d}{ext}'
+                item.write_bytes(b'x')
+                os.utime(item, (now - 3600 + i, now - 3600 + i))
+            module._prune_clipboard_cache(cache_dir)
+            remaining = sorted(p.name for p in cache_dir.iterdir())
+            self.assertEqual(len(remaining), module.MAX_SAVED_IMAGES)
+            self.assertNotIn('screenshot-000.png', remaining)
+            self.assertNotIn('screenshot-001.jpg', remaining)
+            self.assertIn('screenshot-002.webp', remaining)
+
 
 if __name__ == '__main__':
     unittest.main()

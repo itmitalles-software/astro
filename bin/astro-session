@@ -11,7 +11,8 @@ host named in ~/.config/kitty/astro_session_host.
                                   start a session (named after DIR) and attach;
                                   with NAME, attach to it if it already exists
   astro-session attach NAME       attach, taking it over from another pane
-  astro-session pick              choose a session to attach, or start one
+  astro-session kill NAME         end a session by ID or unique display name
+  astro-session pick              choose a session to attach, start, filter or end
   astro-session list [--tsv]      list the sessions on this machine
   astro-session prune [--hours H] end detached sessions idle at the prompt
 """
@@ -19,23 +20,36 @@ from __future__ import annotations
 
 import argparse
 import base64
+import importlib.util
 import json
 import math
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-AGENTS = ('claude', 'codex', 'hermes', 'agy')
-SHELL_COMMS = ('bash', 'sh', 'zsh', 'fish', 'dash', 'login')
-_MIXED_HEX4_SESSION = re.compile(r'^[A-Za-z0-9_.-]+-(?=.*[0-9])(?=.*[a-f])[0-9a-f]{4}$')
-_NUMERIC_OR_HEX4_SESSION = re.compile(r'^([A-Za-z0-9_.-]+)-(?:[0-9a-f]{4}|[1-9][0-9]?)$')
-_BAD_TITLE_CHARS = re.compile(r'[\x00-\x1f\x7f-\x9f]')
-_UUID = re.compile(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}', re.I)
+
+def _load_meta():
+    config_dir = Path(
+        os.environ.get('KITTY_CONFIG_DIRECTORY')
+        or Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'kitty'
+    )
+    for path in (Path(__file__).resolve().parents[1] / 'config' / 'astro_meta.py', config_dir / 'astro_meta.py'):
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location('astro_meta', path)
+            if spec is not None and spec.loader is not None:
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                return module
+    raise RuntimeError('astro_meta.py not found in Astro checkout or kitty config directory')
+
+
+_META = _load_meta()
+AGENTS = tuple(_META.AGENTS)
+SHELL_COMMS = _META.SHELL_COMMS
 TEXT = {
     'de': {
         'missing': 'astro-session: shpool fehlt. Installieren: cargo install shpool '
@@ -49,12 +63,17 @@ TEXT = {
         'unknown': 'astro-session: keine Session "{name}".',
         'ambiguous': 'astro-session: mehrdeutiger Name "{name}" ({matches}). Bitte Nummer oder Session-ID nutzen.',
         'none': 'Keine laufenden Sessions auf {host}.',
+        'no_match': 'Keine Session passt zu "{query}".',
         'header': 'Sessions auf {host}:',
+        'filter_tag': 'Filter: {query}',
         'attached': 'verbunden',
         'detached': 'frei',
-        'prompt': 'Nummer wählen · Enter = neue Session · c = abbrechen: ',
-        'prompt_empty': 'Enter = neue Session · c = abbrechen: ',
-        'invalid': 'Bitte eine Nummer aus der Liste, Enter oder c.',
+        'prompt': 'Nr · Enter/n [Name] = neu · /Filter · d Nr = beenden · c = abbrechen: ',
+        'prompt_empty': 'Enter/n [Name] = neu · /Filter · c = abbrechen: ',
+        'confirm_kill': 'Session "{name}" läuft noch (verbunden oder aktiver Prozess). Wirklich beenden? [j/N]: ',
+        'killed': 'Session "{name}" beendet.',
+        'kill_failed': 'astro-session: konnte "{name}" nicht beenden: {detail}',
+        'invalid': 'Bitte eine Nummer, Enter, n [Name], /Filter, d Nr oder c.',
     },
     'en': {
         'missing': 'astro-session: shpool is missing. Install it with: cargo install shpool '
@@ -68,30 +87,24 @@ TEXT = {
         'unknown': 'astro-session: no session "{name}".',
         'ambiguous': 'astro-session: ambiguous name "{name}" ({matches}). Please use a number or session ID.',
         'none': 'No running sessions on {host}.',
+        'no_match': 'No session matches "{query}".',
         'header': 'Sessions on {host}:',
+        'filter_tag': 'filter: {query}',
         'attached': 'attached',
         'detached': 'free',
-        'prompt': 'Pick a number · Enter = new session · c = cancel: ',
-        'prompt_empty': 'Enter = new session · c = cancel: ',
-        'invalid': 'Please enter a number from the list, Enter or c.',
+        'prompt': 'Nr · Enter/n [name] = new · /filter · d Nr = kill · c = cancel: ',
+        'prompt_empty': 'Enter/n [name] = new · /filter · c = cancel: ',
+        'confirm_kill': 'Session "{name}" is still active (attached or running a process). End it? [y/N]: ',
+        'killed': 'Ended session "{name}".',
+        'kill_failed': 'astro-session: failed to kill "{name}": {detail}',
+        'invalid': 'Please enter a number, Enter, n [name], /filter, d Nr or c.',
     },
 }
 
 
 def language() -> str:
     """Follow Astro's pane_controls_lang choice, then the locale."""
-    config = Path(os.environ.get('KITTY_CONFIG_DIRECTORY')
-                  or Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'kitty')
-    try:
-        chosen = (config / 'pane_controls_lang').read_text().strip().lower()
-        if chosen in TEXT:
-            return chosen
-    except OSError:
-        pass
-    for name in ('LC_ALL', 'LC_MESSAGES', 'LANG'):
-        if value := os.environ.get(name):
-            return 'de' if value.lower().startswith('de') else 'en'
-    return 'en'
+    return _META.language()
 
 
 def text(key: str, **values: str) -> str:
@@ -131,89 +144,27 @@ def sessions() -> list[dict]:
 
 
 def _clean_title(value: object) -> str | None:
-    if not isinstance(value, str):
-        return None
-    return _BAD_TITLE_CHARS.sub('', value).strip() or None
+    return _META.clean_title(value)
 
 
 def _sanitize_dir_prefix(cwd: str) -> str:
-    return re.sub(r'[^A-Za-z0-9_.-]+', '-', Path(cwd).name).strip('-.')[:24]
+    return _META.sanitize_dir_prefix(cwd)
 
 
 def is_generated_name(name: str, cwd: str | None = None) -> bool:
     """True for auto-generated shpool placeholder IDs such as home-0bd9 or home-1."""
-    if not name:
-        return False
-    if _MIXED_HEX4_SESSION.fullmatch(name):
-        return True
-    match = _NUMERIC_OR_HEX4_SESSION.fullmatch(name)
-    if not match:
-        return False
-    prefix = match.group(1)
-    if prefix in ('home', 'session'):
-        return True
-    return bool(cwd and prefix == _sanitize_dir_prefix(cwd))
-
-
-def _read_regular_file(path: str, limit: int) -> str | None:
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOFOLLOW)
-    except OSError:
-        return None
-    try:
-        with os.fdopen(fd, encoding='utf-8', errors='replace') as handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                return None
-            return handle.read(limit)
-    except OSError:
-        return None
+    return _META.is_generated_session(name, cwd)
 
 
 def claude_session_title(pid: int) -> str | None:
     """Read Claude Code's session name from ~/.claude/sessions/<pid>.json."""
-    path = Path.home() / '.claude' / 'sessions' / f'{pid}.json'
-    raw = _read_regular_file(str(path), 65536)
-    if not raw:
-        return None
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        return None
-    return _clean_title(data.get('name')) if isinstance(data, dict) else None
+    title, _ = _META.claude_session_title(pid, home=Path.home())
+    return title
 
 
 def agy_session_title(pid: int) -> str | None:
     """Read agy's /rename title from the annotation matching its open presence lock."""
-    try:
-        with os.scandir(f'/proc/{pid}/fd') as descriptors:
-            for entry in descriptors:
-                try:
-                    lock = os.readlink(entry.path)
-                except OSError:
-                    continue
-                if not lock.startswith('/') or not lock.endswith('.lock'):
-                    continue
-                directory, filename = os.path.split(lock)
-                root, directory = os.path.split(directory)
-                session_id, suffix = os.path.splitext(filename)
-                if (directory != 'presence' or suffix != '.lock'
-                        or not _UUID.fullmatch(session_id)
-                        or os.path.basename(root) != 'antigravity-cli'):
-                    continue
-                annotation = _read_regular_file(os.path.join(root, 'annotations', session_id + '.pbtxt'), 16384)
-                if not annotation:
-                    continue
-                match = re.search(r'^\s*title\s*:\s*("(?:[^"\\]|\\.)*")', annotation, re.M)
-                if match:
-                    try:
-                        title = _clean_title(json.loads(match[1]))
-                    except ValueError:
-                        continue
-                    if title:
-                        return title
-    except OSError:
-        return None
-    return None
+    return _META.agy_session_title(pid)
 
 
 def foreground_info(shell_pid: int | None) -> tuple[int | None, str | None, str | None, str | None]:
@@ -369,14 +320,13 @@ def _display_for_session(session: dict) -> tuple[str, str | None, str | None]:
     return display, agent, cwd
 
 
-def command_attach(name: str) -> None:
-    all_sessions = sessions()
-    found = next((session for session in all_sessions if session['name'] == name), None)
+def _resolve_session(name: str, all_sessions: list[dict] | None = None) -> tuple[dict, str, str | None, str | None]:
+    items = sessions() if all_sessions is None else all_sessions
+    found = next((session for session in items if session['name'] == name), None)
     if found is not None:
         display, agent, cwd = _display_for_session(found)
-        attach(found['name'], agent, ['--force'], display or cwd)
-        return
-    resolved = [(session, *_display_for_session(session)) for session in all_sessions]
+        return found, display, agent, cwd
+    resolved = [(session, *_display_for_session(session)) for session in items]
     matches = [item for item in resolved if item[1] == name]
     if not matches:
         lower = name.lower()
@@ -385,73 +335,177 @@ def command_attach(name: str) -> None:
         sys.exit(text('unknown', name=name))
     if len(matches) > 1:
         sys.exit(text('ambiguous', name=name, matches=', '.join(item[0]['name'] for item in matches)))
-    found, display, agent, cwd = matches[0]
+    return matches[0]
+
+
+def command_attach(name: str) -> None:
+    found, display, agent, cwd = _resolve_session(name)
     attach(found['name'], agent, ['--force'], display or cwd)
 
 
-def rows() -> list[tuple[str, str, str, str, str, str]]:
+def _kill_session(name: str) -> tuple[bool, str]:
+    result = subprocess.run([shpool(), 'kill', '--', name], capture_output=True, text=True, check=False)
+    if result.returncode == 0:
+        return True, ''
+    return False, (result.stderr or result.stdout).strip() or f'exit {result.returncode}'
+
+
+def command_kill(name: str) -> None:
+    found, _, _, _ = _resolve_session(name)
+    ok, detail = _kill_session(found['name'])
+    if not ok:
+        sys.exit(text('kill_failed', name=found['name'], detail=detail))
+    print(found['name'])
+
+
+def _idle_hint(session: dict, now_ms: float | None = None) -> str:
+    if str(session.get('status', '')).lower() == 'attached':
+        return ''
+    if has_children(session.get('shell_pid')):
+        return ''
+    now = now_ms if now_ms is not None else time.time() * 1000
+    since = session.get('last_disconnected_at_unix_ms') or session.get('started_at_unix_ms')
+    if not since or now - since < 3600_000:
+        return ''
+    hours = int((now - since) // 3600_000)
+    return f'{hours // 24}d' if hours >= 48 else f'{hours}h'
+
+
+def _rows_with_raw(all_sessions: list[dict] | None = None) -> list[tuple[tuple[str, str, str, str, str, str], dict]]:
+    items = sessions() if all_sessions is None else all_sessions
     listed = []
-    for session in sorted(sessions(), key=lambda item: item.get('started_at_unix_ms') or 0):
+    for session in sorted(items, key=lambda item: item.get('started_at_unix_ms') or 0):
         display, agent, cwd = _display_for_session(session)
         attached = str(session.get('status', '')).lower() == 'attached'
         started = time.strftime('%d.%m. %H:%M', time.localtime((session.get('started_at_unix_ms') or 0) / 1000))
-        listed.append((session['name'], 'attached' if attached else 'detached', agent or '', cwd or '', started, display))
+        listed.append(((session['name'], 'attached' if attached else 'detached', agent or '', cwd or '', started, display), session))
     return listed
+
+
+def rows() -> list[tuple[str, str, str, str, str, str]]:
+    return [row for row, _ in _rows_with_raw()]
 
 
 def _display_width(listed: list[tuple]) -> int:
     cols = shutil.get_terminal_size((100, 24)).columns
-    longest = max((len(row[5] if len(row) > 5 else row[0]) for row in listed), default=16)
+    longest = max((_META.display_width(row[5] if len(row) > 5 else row[0]) for row in listed), default=16)
     return min(max(16, longest), 38, max(16, cols - 42))
 
 
+def _status_label(status: str, idle_hint: str = '') -> str:
+    label = text('attached' if status == 'attached' else 'detached')
+    if status != 'attached' and idle_hint:
+        return f'{label} · {idle_hint}'
+    return label
+
+
+def _status_width(entries: list[tuple[tuple, str]]) -> int:
+    return max(10, max((_META.display_width(_status_label(row[1], hint)) for row, hint in entries), default=10))
+
+
 def command_list(tsv: bool) -> None:
-    listed = rows()
     if tsv:
-        for row in listed:
+        for row in rows():
             print('\t'.join(field.replace('\t', ' ').replace('\r', '').replace('\n', '') for field in row))
         return
+    entries = _rows_with_raw()
     host = os.uname().nodename
-    if not listed:
+    if not entries:
         print(text('none', host=host))
         return
-    width = _display_width(listed)
+    now_ms = time.time() * 1000
+    display_entries = [(row, _idle_hint(raw, now_ms)) for row, raw in entries]
+    width = _display_width([row for row, _ in display_entries])
+    status_w = _status_width(display_entries)
     print(text('header', host=host))
-    for index, row in enumerate(listed, 1):
-        print(format_row(index, row, width))
+    for index, (row, hint) in enumerate(display_entries, 1):
+        print(format_row(index, row, width, idle_hint=hint, status_width=status_w))
 
 
-def format_row(index: int, row: tuple, width: int = 28) -> str:
+def format_row(index: int, row: tuple, width: int = 28, idle_hint: str = '', status_width: int = 10) -> str:
     if len(row) >= 6:
         _, status, agent, cwd, started, display = row[:6]
     else:
         display, status, agent, cwd, started = row
-    if len(display) > width:
-        display = display[:max(1, width - 1)] + '…'
-    status = text('attached' if status == 'attached' else 'detached')
-    return f'  {index:>2}  {display:<{width}} {status:<10} {agent or "-":<7} {started}  {cwd}'
+    display = _META.truncate_display(display, width)
+    pad = ' ' * max(0, width - _META.display_width(display))
+    status_text = _status_label(status, idle_hint)
+    status_pad = ' ' * max(0, status_width - _META.display_width(status_text))
+    return f'  {index:>2}  {display}{pad} {status_text}{status_pad} {agent or "-":<7} {started}  {cwd}'
+
+
+def _filter_entries(entries: list[tuple[tuple[str, str, str, str, str, str], dict]], query: str) -> list[tuple[tuple[str, str, str, str, str, str], dict]]:
+    if not query:
+        return entries
+    needle = query.lower()
+    return [
+        item for item in entries
+        if any(needle in part.lower() for part in (item[0][5], item[0][0], item[0][2], item[0][3]))
+    ]
 
 
 def command_pick() -> None:
-    listed = rows()
     host = os.uname().nodename
-    print(text('header' if listed else 'none', host=host))
-    width = _display_width(listed)
-    for index, row in enumerate(listed, 1):
-        print(format_row(index, row, width))
-    print()
+    query = ''
+    all_entries = _rows_with_raw()
     while True:
+        visible = _filter_entries(all_entries, query)
+        now_ms = time.time() * 1000
+        display_entries = [(row, _idle_hint(raw, now_ms)) for row, raw in visible]
+        if display_entries:
+            header = text('header', host=host)
+            if query:
+                header += f" ({text('filter_tag', query=query)})"
+            print(header)
+            width = _display_width([row for row, _ in display_entries])
+            status_w = _status_width(display_entries)
+            for index, (row, hint) in enumerate(display_entries, 1):
+                print(format_row(index, row, width, idle_hint=hint, status_width=status_w))
+        elif query:
+            print(text('no_match', query=query))
+        else:
+            print(text('none', host=host))
+        print()
         try:
-            answer = input(text('prompt' if listed else 'prompt_empty')).strip().lower()
+            raw_answer = input(text('prompt' if visible else 'prompt_empty')).strip()
         except (EOFError, KeyboardInterrupt):
             print()
             return
-        if answer == 'c':
+        lower = raw_answer.lower()
+        if lower in ('c', 'q'):
             return
-        if answer in ('', 'n'):
+        if lower in ('', 'n'):
             command_new(None)
-        if answer.isdigit() and 1 <= int(answer) <= len(listed):
-            command_attach(listed[int(answer) - 1][0])
+            return
+        if lower.startswith('n ') and raw_answer[2:].strip():
+            command_new(None, raw_answer[2:].strip())
+            return
+        if raw_answer.startswith('/'):
+            query = raw_answer[1:].strip()
+            continue
+        if lower.isdigit() and 1 <= int(lower) <= len(visible):
+            command_attach(visible[int(lower) - 1][0][0])
+            return
+        if (lower.startswith('d ') or lower.startswith('k ')) and lower[2:].strip().isdigit():
+            index = int(lower[2:].strip())
+            if 1 <= index <= len(visible):
+                row, raw = visible[index - 1]
+                label = row[5]
+                if row[1] == 'attached' or has_children(raw.get('shell_pid')):
+                    try:
+                        confirm = input(text('confirm_kill', name=label)).strip().lower()
+                    except (EOFError, KeyboardInterrupt):
+                        print()
+                        return
+                    if confirm not in ('y', 'j'):
+                        continue
+                ok, detail = _kill_session(row[0])
+                if ok:
+                    print(text('killed', name=label))
+                    all_entries = _rows_with_raw()
+                else:
+                    print(text('kill_failed', name=label, detail=detail), file=sys.stderr)
+                continue
         print(text('invalid'))
 
 
@@ -463,7 +517,9 @@ def main() -> None:
     new.add_argument('--name', help='session name; attaches if it exists already')
     attach_parser = commands.add_parser('attach', help='attach to a session')
     attach_parser.add_argument('name')
-    commands.add_parser('pick', help='choose a session to attach, or start one')
+    kill_parser = commands.add_parser('kill', help='end a session by ID or unique display name')
+    kill_parser.add_argument('name')
+    commands.add_parser('pick', help='choose a session to attach, start, filter or end')
     listing = commands.add_parser('list', help='list the sessions')
     listing.add_argument('--tsv', action='store_true', help='tab-separated output for scripts')
     prune = commands.add_parser('prune', help='end detached sessions idle at the prompt')
@@ -474,6 +530,8 @@ def main() -> None:
         command_new(args.dir, args.name)
     elif args.command == 'attach':
         command_attach(args.name)
+    elif args.command == 'kill':
+        command_kill(args.name)
     elif args.command == 'pick':
         command_pick()
     elif args.command == 'prune':

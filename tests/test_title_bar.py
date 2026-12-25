@@ -118,6 +118,9 @@ class SplitControlsTests(unittest.TestCase):
             bar.handle_result(['window_title_bar.py','equal_height'],None,2,boss)
             bar.handle_result(['window_title_bar.py','copy_command'],None,2,boss)
             bar.handle_result(['window_title_bar.py','shortcuts'],None,2,boss)
+            bar.handle_result(['window_title_bar.py','next_attention'],None,2,boss)
+            bar.handle_result(['window_title_bar.py','save_workspace'],None,2,boss)
+            bar.handle_result(['window_title_bar.py','restore_workspace'],None,2,boss)
         self.assertEqual(activate.call_args_list,[
             unittest.mock.call(boss,window,'add_right',bar.fdt.GLFW_MOD_SHIFT),
             unittest.mock.call(boss,window,'add_below',bar.fdt.GLFW_MOD_SHIFT),
@@ -126,6 +129,9 @@ class SplitControlsTests(unittest.TestCase):
             unittest.mock.call(boss,window,'equal_height'),
             unittest.mock.call(boss,window,'copy_command'),
             unittest.mock.call(boss,window,'shortcuts'),
+            unittest.mock.call(boss,window,'next_attention'),
+            unittest.mock.call(boss,window,'save_workspace'),
+            unittest.mock.call(boss,window,'restore_workspace'),
         ])
         with patch.object(bar,'_activate',side_effect=RuntimeError('equalize failed')),patch.object(bar,'_report_failure') as report:
             bar.handle_result(['window_title_bar.py','equal_width'],None,2,boss)
@@ -228,6 +234,61 @@ class SplitControlsTests(unittest.TestCase):
             bar._copy_command(window)
         self.assertEqual(window.as_text.call_args_list[1].kwargs, {'as_ansi': True, 'add_history': True})
         set_clip.assert_called_once_with('big\nout\n')
+
+    def test_styled_truncates_with_ellipsis(self):
+        import re
+        strip = lambda s: re.sub(r'\x1b\[[0-9;]*m', '', s)
+        out, width = bar._styled([('abcdef', '\x1b[22;39m')], 6)
+        self.assertEqual((strip(out), width), ('abcdef', 6))
+        out, width = bar._styled([('abcdef', '\x1b[22;39m')], 4)
+        self.assertEqual((strip(out), width), ('abc…', 4))
+        self.assertIn('\x1b[22;2;39m…', out)
+        out, width = bar._styled([('abcdef', '\x1b[22;39m')], 1)
+        self.assertEqual((strip(out), width), ('…', 1))
+        self.assertEqual(bar._styled([('abcdef', '\x1b[22;39m')], 0), ('', 0))
+
+    def test_uploading_marker_notice_display_expiry_and_pruning(self):
+        import re
+        import time
+        strip = lambda s: re.sub(r'\x1b\[[0-9;]*m', '', s)
+        tab = SimpleNamespace(current_layout=SimpleNamespace(name='splits'))
+        title_bar = SimpleNamespace(screen=SimpleNamespace(columns=80),
+                                    geometry=SimpleNamespace(left=0, right=640), cell_width=8)
+        window = SimpleNamespace(id=1, tabref=lambda: tab, _title_bar_screen=title_bar, user_vars={})
+        state = {'groups': {}, 'expanded': set(), 'cells': {}, 'hover': None,
+                 'uploading': {1}, 'notice': (1, 'Saved!', time.monotonic() + 10.0)}
+        boss = SimpleNamespace(**{bar._STATE_ATTR: state}, window_id_map={1: window})
+        data = SimpleNamespace(window_id=1, title='shell', needs_attention=False,
+                               has_activity_since_last_focus=False, is_active=True)
+        with patch.object(bar.fdt, 'get_boss', return_value=boss), \
+                patch.object(bar, '_ensure_installed', return_value=state), \
+                patch.object(bar, '_agent_title', return_value=(None, 'shell')):
+            shown = strip(bar.draw_window_title(data))
+            self.assertIn('Saved!', shown)
+            state['notice'] = None
+            uploading = strip(bar.draw_window_title(data))
+            self.assertIn('↑ shell', uploading)
+            state['hover'] = (1, 'close')
+            state['notice'] = (1, 'Saved!', time.monotonic() + 10.0)
+            hovered = strip(bar.draw_window_title(data))
+            self.assertNotIn('Saved!', hovered)
+
+        state['notice'] = (1, 'Old', time.monotonic() - 1.0)
+        state['agent_scan'] = float('inf')
+        state['hover'] = None
+        with patch.object(bar.fdt, 'get_boss', return_value=boss), \
+                patch.object(bar, '_pointer_target', return_value=None), \
+                patch.object(bar, '_refresh_title_bars') as refresh:
+            bar._poll_hover()
+        self.assertIsNone(state['notice'])
+        refresh.assert_called_once_with(boss, {1})
+
+        boss.window_id_map = {}
+        state['uploading'] = {1, 2}
+        state['notice'] = (1, 'Gone', time.monotonic() + 10.0)
+        bar._prune_closed(boss, state)
+        self.assertEqual(state['uploading'], set())
+        self.assertIsNone(state['notice'])
 
 
 if __name__ == '__main__':

@@ -17,8 +17,12 @@ def in_ssh_client(window) -> bool:
     )
 
 
+SUPPORTED_IMAGE_MIMES = ('image/png', 'image/jpeg', 'image/webp')
+
+
 def clipboard_has_image(boss) -> bool:
-    return 'image/png' in boss.clipboard.get_available_mime_types_for_paste()
+    available = set(boss.clipboard.get_available_mime_types_for_paste())
+    return any(mime in available for mime in SUPPORTED_IMAGE_MIMES)
 
 
 def paste_image_over_ssh(boss, window) -> bool:

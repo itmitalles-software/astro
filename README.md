@@ -89,6 +89,15 @@ source ~/.config/kitty/astro_prompt.bash
 | zoom | `Ctrl+Shift+Z` | Zoom the pane (stack layout) and back |
 | `✕` | `Ctrl+Shift+W` | Close the pane (asks when a job is running) |
 
+Additional keyboard shortcuts:
+
+- `Ctrl+Alt+B`: jump to the next pane awaiting input (or with unseen activity
+  since last focus) across tabs and windows.
+- `Ctrl+Alt+W` / `Ctrl+Alt+Shift+W`: save and restore the current splits layout
+  (tree, session names, working directories, and pane groups) to
+  `${XDG_CACHE_HOME:-~/.cache}/astro/workspace.json` (private `0600` file, up to
+  32 panes). Restoring opens a new tab and reconnects saved persistent sessions.
+
 Ordinary `+→` and `+↓` clicks split the clicked pane right or below. Shift-clicking
 (or `Ctrl+Alt+Shift+R` / `Ctrl+Alt+Shift+D`) adds a full-height column at the tab's
 right edge or a full-width row at its bottom, respectively, scaling the existing
@@ -130,7 +139,8 @@ without restarting the terminal.
   directory. Claude Code panes resolve their session title from
   `~/.claude/sessions/<pid>.json`, including inside local `shpool` sessions.
 - A red dot marks a pane whose program rang the bell (an agent finished or
-  waits for input); `•` marks background output since the pane last had focus.
+  waits for input); `•` marks background output since the pane last had focus;
+  `↑` marks an active SSH image upload. Truncated titles end with `…`.
 
 **Configuration** (`config/kitty.conf`)
 
@@ -147,16 +157,17 @@ without restarting the terminal.
   beam cursor with a short trail, hover-only link underlines.
 - Desktop notification when a long shell command finishes in an unfocused
   pane; trailing spaces are stripped when copying from TUIs.
-- **Right click:** paste a PNG screenshot copied by Flameshot as a quoted file
-  path into the clicked pane; otherwise paste clipboard text. Agent CLIs can
-  read the image at that path. This does not emulate a native image attachment.
+- **Right click:** paste a PNG, JPEG or WebP screenshot/image from the clipboard
+  as a quoted file path into the clicked pane; otherwise paste clipboard text.
+  Agent CLIs can read the image at that path. This does not emulate a native
+  image attachment.
 - **Middle click:** paste the primary text selection, including in mouse-aware
   TUIs. Both mouse bindings take precedence over application mouse handling.
   Ctrl+Shift+V keeps kitty's native clipboard behavior outside SSH.
 - **Over SSH:** in a pane running an `ssh` client, right click, Ctrl+Shift+V
-  and Ctrl+V upload a clipboard PNG over a second connection with the same
-  options and paste the remote path, so remote agent CLIs attach it like a
-  local screenshot. A left click on a link opens it on this machine, even when
+  and Ctrl+V upload a clipboard image (PNG, JPEG or WebP) over a second connection
+  with the same options and paste the remote path, so remote agent CLIs attach it
+  like a local screenshot. While uploading, the pane title shows `↑`. A left click on a link opens it on this machine, even when
   a full-screen TUI owns the mouse; the program still receives the click.
   Text pastes and remote OSC 52 clipboard writes work as usual. The second
   connection must log in without a prompt (key or agent); a failed upload shows
@@ -185,18 +196,18 @@ without restarting the terminal.
   kitty that does not use Astro.
 
 Screenshots stay in `${XDG_CACHE_HOME:-~/.cache}/astro/clipboard` with private
-permissions. When saving a new screenshot, Astro retains up to 50 recent
-`screenshot-*.png` files from the last 7 days and prunes older or excess
-regular screenshot files automatically so earlier pasted paths in active
+permissions. When saving a new image, Astro retains up to 50 recent
+`screenshot-*.{png,jpg,webp}` files from the last 7 days and prunes older or excess
+regular image files automatically so earlier pasted paths in active
 sessions keep working without unbounded disk growth. The
-clipboard itself is never replaced. PNG extraction requires `wl-paste`
+clipboard itself is never replaced. Image extraction requires `wl-paste`
 (`wl-clipboard`) in a Wayland desktop, or `xclip` in a pure X11 session.
-PNG reads are limited to 64 MiB while streaming, with a five-second deadline;
-oversized payloads, data without a PNG signature or unavailable clipboard owners
-fall back to native clipboard text.
+Reads are limited to 64 MiB while streaming, with a five-second deadline;
+oversized payloads, data without a valid PNG/JPEG/WebP signature or unavailable
+clipboard owners fall back to native clipboard text.
 An incomplete file is removed if writing or closing it fails.
 Clipboard producer process groups are terminated on completion or failure, so
-a wrapper's background pipe owner cannot outlive a completed PNG read.
+a wrapper's background pipe owner cannot outlive a completed image read.
 
 Terminal programs may read the normal system clipboard without a permission
 dialog (`clipboard_control ... read-clipboard`). This also includes programs
@@ -281,7 +292,16 @@ parent directory or an `ASTRO_BASHRC` target inside the checkout.
 Backup directories are private (0700); failures after installation starts remove
 any half-written destination file, print the backup location and show the exact
 `./install.sh --restore BACKUP_DIR` command to restore backed-up files, symlinks
-and `.bashrc`. This is a bounded restore mechanism, not a full filesystem CAS or
+and `.bashrc`. Run `astro-doctor` (or `astro-doctor --json`) at any time for a
+read-only check of the kitty version, internal APIs, installed files, Bash hook,
+`PATH`, clipboard tools, and `shpool` health. To remove only the managed Bash
+hook block, run:
+
+```sh
+python3 tools/install_bash_hook.py --remove ~/.bashrc
+```
+
+This is a bounded restore mechanism, not a full filesystem CAS or
 power-loss transaction.
 
 **Upgrades preserve `sessions/default.conf`**, including your personal pane layout.
@@ -340,9 +360,14 @@ session see `TERM=xterm-kitty`; when the machine has no kitty terminfo
 
 On another machine, write the ssh destination into
 `~/.config/kitty/astro_session_host`; the login must work without a prompt.
-The session machine needs `astro-session` in `~/.local/bin`, as the installer
-puts it. On the command line, `astro-session list` shows the sessions and
-`shpool kill NAME` ends one; typing `exit` in a session ends it as well.
+The session machine needs `astro-session` in `~/.local/bin` and `astro_meta.py`
+in `~/.config/kitty`, as the installer puts them. On the command line,
+`astro-session list` shows the sessions (including idle duration for detached
+sessions waiting at the prompt), `astro-session kill NAME` ends one by ID or
+unique display name, and typing `exit` in a session ends it as well. In
+`astro-session pick`, enter a number to attach, `Enter`/`n [name]` for a new
+session, `/<query>` to filter (`/` clears), `d <nr>` to end a session (with
+confirmation if attached or busy), or `c`/`q` to cancel.
 Closing a pane leaves its session running, so `astro-session prune` ends
 sessions that have been detached for six hours (`--hours`) while their shell
 waits at the prompt with no running program; run it from a timer on the

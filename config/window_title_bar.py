@@ -9,6 +9,8 @@ Window._title_bar_screen are internal APIs; verify clicks after kitty upgrades.
 
 from __future__ import annotations
 
+import importlib.util
+import os
 import re
 import sys
 from types import MethodType
@@ -17,53 +19,49 @@ from typing import Any
 from kitty import fast_data_types as fdt
 
 
+def _load_sibling(filename: str, module_name: str) -> Any:
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Cannot load sibling module {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_META = _load_sibling("astro_meta.py", "astro_meta")
+
 _STATE_ATTR = "_kitty_pane_buttons_state_v1"
 _BUTTON_RIGHT_MARGIN_CELLS = 1
-_BAD_TITLE_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_BAD_TITLE_CHARS = _META.BAD_TITLE_CHARS
 _PROMPT_MARKER = re.compile(r"\x1b\]133;([AC])([^\x1b\x07]*)(?:\x1b\\|\x07)")
 # Pane groups cycle none -> 1 -> ... -> 4 -> none; Gruvbox bright colors
 # reserved for functional pane grouping, independent of the neutral agent titles.
 _GROUP_COLORS = ("211;134;155", "184;187;38", "131;165;152", "251;73;52")
 # Agent CLIs by foreground process name: badge glyph, name and color (None
 # keeps the title color). Agent names inherit the terminal's neutral title color.
-_AGENTS = {
-    "claude": ("\u273b", "Claude", None),
-    "codex": ("\u203a_", "Codex", None),
-    "hermes": ("\u2624", "Hermes", None),
-    "agy": ("\u203a_", "agy", None),
-}
+_AGENTS = _META.AGENTS
 _AGENT_CACHE_SECONDS = 2.0
 # Foreground processes of a pane attached to a persistent session (astro-session).
 _SESSION_CLIENTS = ("shpool", "ssh", "astro-shell")
 # Marks the session name in the title: the shell keeps running when the pane closes.
 _SESSION_GLYPH = "\u21bb"
-_MIXED_HEX4_SESSION = re.compile(r"^[A-Za-z0-9_.-]+-(?=.*[0-9])(?=.*[a-f])[0-9a-f]{4}$")
-_NUMERIC_OR_HEX4_SESSION = re.compile(r"^([A-Za-z0-9_.-]+)-(?:[0-9a-f]{4}|[1-9][0-9]?)$")
-_UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+_UUID = _META.UUID_RE
 _LEADING_SYMBOLS = re.compile(r"^[^\w~/.]+")
 _ATTENTION_COLOR = "251;73;52"
 _HOVER_POLL_SECONDS = 0.12
+_WORKSPACE_MAX_PANES = 32
+_WORKSPACE_MAX_BYTES = 262144
+_SAFE_SESSION_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 _SHPOOL_CACHE: dict[str, Any] = {}
 _REPORTED_FAILURES: set[str] = set()
 
 
 def _language() -> str:
     # pane_controls_lang ("de" or "en") overrides the system locale.
-    import os
-
     from kitty.constants import config_dir
 
-    try:
-        with open(os.path.join(config_dir, "pane_controls_lang")) as f:
-            chosen = f.read().strip().lower()
-        if chosen in ("de", "en"):
-            return chosen
-    except OSError:
-        pass
-    for name in ("LC_ALL", "LC_MESSAGES", "LANG"):
-        if value := os.environ.get(name):
-            return "de" if value.lower().startswith("de") else "en"
-    return "en"
+    return _META.language(config_dir)
 
 
 _LANGUAGE = _language()
@@ -92,6 +90,12 @@ _MESSAGES = {
         "en": "Cannot equalize these panes in this split layout while preserving other panes and at least one terminal cell. Layout unchanged.",
     },
     "shortcuts_title": {"de": "Tastenkürzel · Esc schließen", "en": "Keyboard shortcuts · Esc closes"},
+    "no_attention": {"de": "Kein Pane wartet auf Eingabe", "en": "No pane needs attention"},
+    "workspace_saved": {"de": "Workspace gespeichert ({count} Panes)", "en": "Workspace saved ({count} panes)"},
+    "workspace_restored": {"de": "Workspace wiederhergestellt ({count} Panes)", "en": "Workspace restored ({count} panes)"},
+    "workspace_missing": {"de": "Kein gespeicherter Workspace gefunden", "en": "No saved workspace found"},
+    "workspace_invalid": {"de": "Gespeicherter Workspace ungültig", "en": "Saved workspace is invalid"},
+    "workspace_not_splits": {"de": "Nur im Splits-Layout speicherbar", "en": "Only available in splits layout"},
 }
 
 
@@ -125,6 +129,8 @@ def _install(boss: Any) -> dict[str, Any]:
     state.setdefault("expanded", set())
     state.setdefault("cells", {})
     state.setdefault("hover", None)
+    state.setdefault("uploading", set())
+    state.setdefault("notice", None)
     # runpy loads the watcher and renderer separately, and reloads the renderer.
     # Always reuse the saved native handler; never wrap an earlier wrapper.
     current = boss.handle_window_title_bar_mouse
@@ -184,25 +190,12 @@ _UNSET = object()
 
 
 def _sanitize_dir_prefix(cwd: str) -> str:
-    import os
-
-    name = os.path.basename(cwd.rstrip("/"))
-    return re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-.")[:24]
+    return _META.sanitize_dir_prefix(cwd)
 
 
 def _is_generated_session(session: str, cwd: str | None = None) -> bool:
     """True for auto-generated shpool placeholder IDs such as home-0bd9 or home-1."""
-    if not session:
-        return False
-    if _MIXED_HEX4_SESSION.fullmatch(session):
-        return True
-    match = _NUMERIC_OR_HEX4_SESSION.fullmatch(session)
-    if not match:
-        return False
-    prefix = match.group(1)
-    if prefix in ("home", "session"):
-        return True
-    return bool(cwd and prefix == _sanitize_dir_prefix(cwd))
+    return _META.is_generated_session(session, cwd)
 
 
 def _read_proc_bytes(path: str, limit: int = 65536) -> bytes | None:
@@ -454,23 +447,7 @@ def _session_name(window: Any) -> str:
 
 
 def _read_claude_session(path: str) -> tuple[tuple[int, int, int], str | None, str | None] | None:
-    import json
-    import os
-    import stat
-
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOFOLLOW)
-    with os.fdopen(fd, encoding="utf-8", errors="replace") as f:
-        st = os.fstat(f.fileno())
-        if not stat.S_ISREG(st.st_mode):
-            return None
-        data = json.loads(f.read(65536))
-    if not isinstance(data, dict):
-        return None
-    raw_name = data.get("name")
-    title = _BAD_TITLE_CHARS.sub("", raw_name).strip() or None if isinstance(raw_name, str) else None
-    raw_source = data.get("nameSource")
-    source = raw_source if isinstance(raw_source, str) else None
-    return (st.st_ino, st.st_mtime_ns, st.st_size), title, source
+    return _META.read_claude_session(path)
 
 
 def _claude_session_title(window: Any, pid: int | None = None) -> tuple[str | None, str | None]:
@@ -506,19 +483,7 @@ def _claude_session_title(window: Any, pid: int | None = None) -> tuple[str | No
 
 
 def _read_agy_annotation(path: str) -> tuple[tuple[int, int, int], str | None] | None:
-    import json
-    import os
-    import stat
-
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOFOLLOW)
-    with os.fdopen(fd, encoding="utf-8", errors="replace") as f:
-        st = os.fstat(f.fileno())
-        if not stat.S_ISREG(st.st_mode):
-            return None
-        annotation = f.read(16384)
-    match = re.search(r'^\s*title\s*:\s*("(?:[^"\\]|\\.)*")', annotation, re.M)
-    title = _BAD_TITLE_CHARS.sub("", json.loads(match[1])).strip() or None if match else None
-    return (st.st_ino, st.st_mtime_ns, st.st_size), title
+    return _META.read_agy_annotation(path)
 
 
 def _agy_session_title(window: Any, pid: int | None = None) -> str | None:
@@ -544,32 +509,14 @@ def _agy_session_title(window: Any, pid: int | None = None) -> str | None:
                         return cached[5]
             except OSError:
                 pass
-        with os.scandir(f"/proc/{pgrp}/fd") as descriptors:
-            for entry in descriptors:
-                try:
-                    lock = os.readlink(entry.path)
-                except OSError:
-                    continue  # Descriptors can close while agy is working.
-                if not lock.startswith("/") or not lock.endswith(".lock"):
-                    continue
-                directory, filename = os.path.split(lock)
-                root, directory = os.path.split(directory)
-                session, suffix = os.path.splitext(filename)
-                if (directory != "presence" or suffix != ".lock"
-                        or not _UUID.fullmatch(session)
-                        or os.path.basename(root) != "antigravity-cli"):
-                    continue
-                path = os.path.join(root, "annotations", session + ".pbtxt")
-                parsed = _read_agy_annotation(path)
-                if parsed is None:
-                    continue
-                stat_key, title = parsed
-                if title is not None:
-                    try:
-                        window._astro_agy_cache = (pgrp, entry.path, lock, path, stat_key, title)
-                    except AttributeError:
-                        pass
-                    return title
+        found = _META.find_agy_annotation(pgrp)
+        if found is not None:
+            fd_path, lock, path, stat_key, title = found
+            try:
+                window._astro_agy_cache = (pgrp, fd_path, lock, path, stat_key, title)
+            except AttributeError:
+                pass
+            return title
     except (OSError, ValueError, TypeError, AttributeError):
         pass  # Missing or changing annotations must never break pane controls.
     return None
@@ -606,16 +553,44 @@ def _scan_agents(boss: Any, state: dict[str, Any]) -> set[int]:
 
 
 def _styled(segments: list[tuple[str, str]], columns: int) -> tuple[str, int]:
-    """Join (text, sgr) segments, truncated to `columns` cells."""
+    """Join (text, sgr) segments, truncated to `columns` cells with an ellipsis."""
+    if columns <= 0:
+        return "", 0
     plain = "".join(text for text, _ in segments)
-    keep = fdt.truncate_point_for_length(plain, columns)
+    plain_width = fdt.wcswidth(plain)
+    if plain_width <= columns:
+        parts = []
+        for text, sgr in segments:
+            if text:
+                parts.extend((sgr, text, "\x1b[22;23;39m"))
+        return "".join(parts), plain_width
+    if columns == 1:
+        return "\x1b[22;2;39m\u2026\x1b[22;23;39m", 1
+    keep = fdt.truncate_point_for_length(plain, columns - 1)
     parts, used = [], 0
     for text, sgr in segments:
         piece = text[:max(0, keep - used)]
         used += len(text)
         if piece:
             parts.extend((sgr, piece, "\x1b[22;23;39m"))
-    return "".join(parts), fdt.wcswidth(plain[:keep])
+    parts.extend(("\x1b[22;2;39m\u2026", "\x1b[22;23;39m"))
+    return "".join(parts), fdt.wcswidth(plain[:keep]) + 1
+
+
+def _show_notice(boss: Any, window_id: int | None, text: str, seconds: float = 2.5) -> None:
+    """Show a short-lived italic status message in a pane's title bar."""
+    import time
+
+    state = getattr(boss, _STATE_ATTR, None)
+    if state is None:
+        return
+    if window_id is None:
+        active = getattr(boss, "active_window", None)
+        window_id = active.id if active is not None else None
+    if window_id is None:
+        return
+    state["notice"] = (window_id, text, time.monotonic() + seconds)
+    _refresh_title_bars(boss, {window_id})
 
 
 def _tooltip(action: str, is_zoomed: bool, group: int | None) -> str:
@@ -683,6 +658,8 @@ def draw_window_title(data: Any) -> str:
         is_zoomed = tab is not None and tab.current_layout.name == "stack"
         agent, title = _agent_title(window, title, state)
         markers: list[tuple[str, str]] = []
+        if window.id in state.get("uploading", ()):
+            markers.append(("\u2191 ", "\x1b[22;2;39m"))
         if data.needs_attention:
             # The bell: an agent waits for input or finished its turn.
             markers.append(("\u25cf ", _color_sgr(_ATTENTION_COLOR, bold=True)))
@@ -715,9 +692,20 @@ def draw_window_title(data: Any) -> str:
             return _styled(segments, _available_columns(bar))[0]
         hover = state["hover"]
         hovered = hover[1] if hover is not None and hover[0] == window.id else None
+        active_notice = None
+        notice = state.get("notice")
+        if notice is not None and notice[0] == window.id:
+            import time
+
+            if time.monotonic() < notice[2]:
+                active_notice = notice[1]
+            else:
+                state["notice"] = None
         if hovered is not None:
             # Kitty has no tooltips; describe the hovered control in the title.
             segments = [(_tooltip(hovered, is_zoomed, group), "\x1b[22;3;39m")]
+        elif active_notice is not None:
+            segments = [(active_notice, "\x1b[22;3;39m")]
         title, width = _styled(segments, max(0, cells[0][1] - 1))
         parts = [title, " " * (cells[0][1] - width)]
         cursor = cells[0][1]
@@ -895,10 +883,14 @@ def _poll_hover(timer_id: int | None = None) -> None:
 
         changed = set()
         now = time.monotonic()
+        notice = state.get("notice")
+        if notice is not None and now >= notice[2]:
+            state["notice"] = None
+            changed.add(notice[0])
         if now - state.get("agent_scan", 0.0) >= _AGENT_CACHE_SECONDS:
             state["agent_scan"] = now
             _prune_closed(boss, state)
-            changed = _scan_agents(boss, state)
+            changed |= _scan_agents(boss, state)
         try:
             target = _pointer_target(boss, state)
         except _NoPointer:
@@ -909,7 +901,8 @@ def _poll_hover(timer_id: int | None = None) -> None:
         if target == old and not changed:
             return
         state["hover"] = target
-        changed |= {w for w in (old and old[0], target and target[0]) if w}
+        if target != old:
+            changed |= {w for w in (old and old[0], target and target[0]) if w}
         # Opening is deliberate: keep controls open until the collapse button
         # is clicked. Pointer drift changes hints, never the expanded state.
         _refresh_title_bars(boss, changed)
@@ -925,6 +918,11 @@ def _prune_closed(boss: Any, state: dict[str, Any]) -> None:
         for window_id in [w for w in entries if w not in alive]:
             del entries[window_id]
     state["expanded"] &= set(alive)
+    if "uploading" in state:
+        state["uploading"] &= set(alive)
+    notice = state.get("notice")
+    if notice is not None and notice[0] not in alive:
+        state["notice"] = None
 
 
 def _refresh_title_bars(boss: Any, window_ids: set[int]) -> None:
@@ -980,6 +978,15 @@ def _activate(boss: Any, window: Any, action: str, modifiers: int = 0) -> None:
         return
     elif action == "shortcuts":
         _show_shortcuts(boss, window)
+        return
+    elif action == "next_attention":
+        _focus_next_attention(boss, window)
+        return
+    elif action == "save_workspace":
+        _save_workspace(boss, window)
+        return
+    elif action == "restore_workspace":
+        _restore_workspace(boss, window)
         return
     elif action == "zoom":
         command = "toggle_layout stack"
@@ -1284,6 +1291,192 @@ def main(args: list[str]) -> None:
 from kittens.tui.handler import result_handler  # noqa: E402
 
 
+def _focus_next_attention(boss: Any, window: Any) -> Any:
+    """Focus the next pane awaiting input, or else with unseen activity."""
+    entries: list[tuple[Any, Any, Any]] = []
+    for manager in boss.os_window_map.values():
+        for tab in manager.tabs:
+            for group in tab.windows.iter_all_layoutable_groups():
+                for candidate in group.windows:
+                    entries.append((manager, tab, candidate))
+    if not entries:
+        _show_notice(boss, window.id, _message("no_attention"))
+        return None
+    current_index = next((i for i, (_, _, c) in enumerate(entries) if c.id == window.id), -1)
+    ordered = entries[current_index + 1:] + entries[:max(0, current_index)]
+    target = next((item for item in ordered if getattr(item[2], "needs_attention", False)), None)
+    if target is None:
+        target = next(
+            (item for item in ordered
+             if getattr(item[2], "has_activity_since_last_focus", False) and not getattr(item[2], "is_active", False)),
+            None,
+        )
+    if target is None:
+        _show_notice(boss, window.id, _message("no_attention"))
+        return None
+    manager, tab, win = target
+    if getattr(manager, "active_tab", None) is not tab and callable(getattr(boss, "set_active_tab", None)):
+        boss.set_active_tab(tab)
+    boss.set_active_window(win, switch_os_window_if_needed=True)
+    return win
+
+
+def _workspace_path() -> Any:
+    from pathlib import Path
+
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return cache / "astro" / "workspace.json"
+
+
+def _serialized_leaf_ids(node: Any) -> list[int]:
+    """Return leaf group IDs from Pair.serialize(), rejecting invalid structures."""
+    leaves: list[int] = []
+
+    def walk(item: Any) -> None:
+        if len(leaves) > _WORKSPACE_MAX_PANES:
+            raise ValueError("too many panes")
+        if item is None:
+            return
+        if isinstance(item, int) and not isinstance(item, bool):
+            leaves.append(item)
+            return
+        if not isinstance(item, dict):
+            raise ValueError("invalid split node")
+        if "one" in item:
+            walk(item["one"])
+        if "two" in item:
+            walk(item["two"])
+
+    walk(node)
+    return leaves
+
+
+def _save_workspace(boss: Any, window: Any) -> None:
+    import json
+    import tempfile
+
+    tab = window.tabref()
+    if tab is None or tab.current_layout.name != "splits":
+        _show_notice(boss, window.id, _message("workspace_not_splits"))
+        return
+    tree = tab.current_layout.pairs_root.serialize()
+    leaf_ids = _serialized_leaf_ids(tree)
+    if not 1 <= len(leaf_ids) <= _WORKSPACE_MAX_PANES or len(leaf_ids) != len(set(leaf_ids)):
+        _show_notice(boss, window.id, _message("workspace_invalid"))
+        return
+    state = getattr(boss, _STATE_ATTR, {})
+    groups_map = state.get("groups", {})
+    sessions_map = state.get("sessions", {})
+    wanted = set(leaf_ids)
+    panes: dict[str, dict[str, Any]] = {}
+    for group in tab.windows.iter_all_layoutable_groups():
+        if group.id not in wanted:
+            continue
+        win = getattr(group, "active_window", None) or (group.windows[0] if group.windows else None)
+        if win is None:
+            continue
+        panes[str(group.id)] = {
+            "session": sessions_map.get(win.id) or _session_name(win),
+            "cwd": getattr(win, "cwd_of_child", None) or "",
+            "group": groups_map.get(win.id),
+        }
+    path = _workspace_path()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.parent.chmod(0o700)
+    payload = json.dumps({"version": 1, "tree": tree, "panes": panes}, indent=2) + "\n"
+    temporary = None
+    try:
+        fd, temporary = tempfile.mkstemp(prefix=".workspace-", dir=path.parent)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+        temporary = None
+    finally:
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+    _show_notice(boss, window.id, _message("workspace_saved").format(count=len(leaf_ids)))
+
+
+def _restore_workspace(boss: Any, window: Any) -> Any:
+    import json
+    from kitty.launch import launch, parse_launch_args
+    from kitty.layout.splits import Pair
+
+    path = _workspace_path()
+    loaded = _META.read_regular_file(path, _WORKSPACE_MAX_BYTES)
+    if loaded is None:
+        _show_notice(boss, window.id, _message("workspace_missing"))
+        return None
+    try:
+        data = json.loads(loaded[1])
+        if not isinstance(data, dict) or data.get("version") != 1:
+            raise ValueError("unsupported workspace version")
+        tree = data.get("tree")
+        panes = data.get("panes")
+        if not isinstance(panes, dict):
+            raise ValueError("missing panes map")
+        leaf_ids = _serialized_leaf_ids(tree)
+        if not 1 <= len(leaf_ids) <= _WORKSPACE_MAX_PANES or len(leaf_ids) != len(set(leaf_ids)):
+            raise ValueError("invalid pane count")
+    except (ValueError, TypeError):
+        _show_notice(boss, window.id, _message("workspace_invalid"))
+        return None
+    sessions_mod = _load_sibling("astro_sessions.py", "astro_sessions")
+    host = sessions_mod.session_host()
+    state = getattr(boss, _STATE_ATTR, None)
+    if state is None:
+        state = _ensure_installed(boss)
+    groups_map = state.setdefault("groups", {})
+    id_map: dict[int, int] = {}
+    tab = None
+    first_window = None
+    for index, old_id in enumerate(leaf_ids):
+        info = panes.get(str(old_id))
+        info = info if isinstance(info, dict) else {}
+        raw_session = info.get("session")
+        session_name = raw_session if isinstance(raw_session, str) and _SAFE_SESSION_NAME.fullmatch(raw_session) else None
+        raw_cwd = info.get("cwd")
+        cwd = raw_cwd if isinstance(raw_cwd, str) and os.path.isabs(raw_cwd) else None
+        launch_args = ["--type=tab" if index == 0 else "--type=window"]
+        if host is None and cwd and os.path.isdir(cwd):
+            launch_args.append(f"--cwd={cwd}")
+        if session_name:
+            command = sessions_mod.session_command("new", host, cwd if (host is not None or (cwd and os.path.isdir(cwd))) else None, name=session_name)
+            launch_args.extend(["--", *command])
+        spec = parse_launch_args(launch_args)
+        added = launch(boss, spec.opts, spec.args, target_tab=tab)
+        if added is None:
+            raise RuntimeError("Could not launch workspace pane")
+        if index == 0:
+            first_window = added
+            tab = added.tabref()
+            if tab is None:
+                raise RuntimeError("Could not resolve restored workspace tab")
+            if tab.current_layout.name != "splits":
+                tab.goto_layout("splits", raise_exception=True)
+        group = tab.windows.group_for_window(added)
+        if group is None:
+            raise RuntimeError("Could not locate restored workspace pane")
+        id_map[old_id] = group.id
+        grp = info.get("group")
+        if isinstance(grp, int) and not isinstance(grp, bool) and 1 <= grp <= len(_GROUP_COLORS):
+            groups_map[added.id] = grp
+    root = Pair()
+    root.unserialize(tree, id_map.__getitem__)
+    tab.current_layout.pairs_root = root
+    tab.relayout()
+    tab.update_window_title_bars()
+    if first_window is not None:
+        _show_notice(boss, first_window.id, _message("workspace_restored").format(count=len(leaf_ids)))
+    return tab
+
+
 @result_handler(no_ui=True)
 def handle_result(args: list[str], answer: Any, target_window_id: int, boss: Any) -> None:
     if getattr(boss, _STATE_ATTR, None) is None:
@@ -1296,7 +1489,8 @@ def handle_result(args: list[str], answer: Any, target_window_id: int, boss: Any
         if action in ("full_right", "full_below"):
             _activate(boss, window, "add_right" if action == "full_right" else "add_below", fdt.GLFW_MOD_SHIFT)
         elif action in ("add_right", "add_below", "group", "equal_width", "equal_height",
-                        "copy", "copy_command", "shortcuts", "zoom", "close", "expand", "collapse"):
+                        "copy", "copy_command", "shortcuts", "next_attention",
+                        "save_workspace", "restore_workspace", "zoom", "close", "expand", "collapse"):
             _activate(boss, window, action)
     except Exception as error:
         _report_failure(error)

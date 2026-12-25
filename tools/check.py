@@ -58,7 +58,7 @@ def main():
     for directory in ('config','tools','tests'):
         for path in sorted((ROOT/directory).glob('*.py')):
             compile(path.read_bytes(),str(path),'exec',dont_inherit=True)
-    for extra in (ROOT/'bin/astro-session', ROOT/'.github/check-site.py'):
+    for extra in (ROOT/'bin/astro-session', ROOT/'bin/astro-doctor', ROOT/'.github/check-site.py'):
         compile(extra.read_bytes(),str(extra),'exec',dont_inherit=True)
     shellcheck=shutil.which('shellcheck')
     if not shellcheck and args.require_shellcheck:

@@ -214,6 +214,68 @@ class SessionProgramTests(unittest.TestCase):
                 self.assertFalse(session.is_generated_name(custom, '~'))
                 self.assertFalse(bar._is_generated_session(custom, '~'))
 
+    def test_command_kill_resolves_display_name_and_reports_errors(self):
+        listed = [{'name': 'home-0bd9', 'shell_pid': 10}]
+        out = io.StringIO()
+        ok = subprocess.CompletedProcess(['shpool', 'kill', '--', 'home-0bd9'], 0, '', '')
+        with patch.object(session, 'sessions', return_value=listed), \
+                patch.object(session, '_display_for_session', return_value=('SYSOPS', 'agy', '~')), \
+                patch.object(session, 'shpool', return_value='/bin/shpool'), \
+                patch.object(session.subprocess, 'run', return_value=ok) as run, \
+                patch.object(session.sys, 'stdout', out):
+            session.command_kill('sysops')
+        run.assert_called_once_with(['/bin/shpool', 'kill', '--', 'home-0bd9'], capture_output=True, text=True, check=False)
+        self.assertEqual(out.getvalue().strip(), 'home-0bd9')
+
+        bad = subprocess.CompletedProcess(['shpool', 'kill'], 1, '', 'boom')
+        with patch.object(session, 'sessions', return_value=listed), \
+                patch.object(session, '_display_for_session', return_value=('SYSOPS', 'agy', '~')), \
+                patch.object(session, 'shpool', return_value='/bin/shpool'), \
+                patch.object(session.subprocess, 'run', return_value=bad), \
+                self.assertRaises(SystemExit) as raised:
+            session.command_kill('home-0bd9')
+        self.assertIn('boom', str(raised.exception.code))
+
+    def test_format_row_aligns_unicode_and_shows_idle_duration(self):
+        cjk = session.format_row(1, ('s1', 'detached', 'claude', '~', '25.12. 04:00', '日本語'), width=10, idle_hint='6h', status_width=12)
+        ascii_row = session.format_row(2, ('s2', 'attached', 'claude', '~', '25.12. 04:00', 'abc'), width=10, status_width=12)
+        self.assertEqual(
+            session._META.display_width(cjk[:cjk.index('claude')]),
+            session._META.display_width(ascii_row[:ascii_row.index('claude')]),
+        )
+        self.assertIn('· 6h', cjk)
+        now = 100 * 3600_000
+        with patch.object(session, 'has_children', return_value=False):
+            self.assertEqual(session._idle_hint({'status': 'Disconnected', 'last_disconnected_at_unix_ms': now - 6 * 3600_000, 'shell_pid': 1}, now), '6h')
+            self.assertEqual(session._idle_hint({'status': 'Disconnected', 'last_disconnected_at_unix_ms': now - 50 * 3600_000, 'shell_pid': 1}, now), '2d')
+            self.assertEqual(session._idle_hint({'status': 'Attached', 'last_disconnected_at_unix_ms': now - 6 * 3600_000, 'shell_pid': 1}, now), '')
+        with patch.object(session, 'has_children', return_value=True):
+            self.assertEqual(session._idle_hint({'status': 'Disconnected', 'last_disconnected_at_unix_ms': now - 6 * 3600_000, 'shell_pid': 1}, now), '')
+
+    def test_pick_supports_filter_named_new_and_kill_confirmation(self):
+        raw_a = {'name': 's-a', 'status': 'Attached', 'shell_pid': 1}
+        raw_b = {'name': 's-b', 'status': 'Disconnected', 'shell_pid': 2}
+        entries = [
+            (('s-a', 'attached', 'claude', '~', '25.12. 04:00', 'Alpha'), raw_a),
+            (('s-b', 'detached', '', '~', '25.12. 05:00', 'Beta'), raw_b),
+        ]
+        # Filter -> clear -> kill attached (declined) -> kill detached (no prompt) -> quit
+        with patch.object(session, '_rows_with_raw', side_effect=[entries, entries[:1]]), \
+                patch.object(session, 'has_children', return_value=False), \
+                patch.object(session, '_kill_session', return_value=(True, '')) as kill, \
+                patch('builtins.input', side_effect=['/beta', '/', 'd 1', 'n', 'd 2', 'q']), \
+                patch.object(session.sys, 'stdout', io.StringIO()):
+            session.command_pick()
+        kill.assert_called_once_with('s-b')
+
+        with patch.object(session, '_rows_with_raw', return_value=entries), \
+                patch.object(session, 'has_children', return_value=False), \
+                patch.object(session, 'command_new') as new_cmd, \
+                patch('builtins.input', side_effect=['n MyWork']), \
+                patch.object(session.sys, 'stdout', io.StringIO()):
+            session.command_pick()
+        new_cmd.assert_called_once_with(None, 'MyWork')
+
 
 class LauncherTests(unittest.TestCase):
     def host(self, content):
@@ -238,7 +300,9 @@ class LauncherTests(unittest.TestCase):
                              ['/home/u/.local/bin/astro-session', 'pick'])
         self.assertEqual(launcher.session_command('new', 'base', '/home/u/x y'),
                          ['ssh', '-t', '--', 'base', '"$HOME"/.local/bin/astro-session new --dir \'/home/u/x y\''])
-        self.assertEqual(launcher.session_command('pick', 'base', None),
+        self.assertEqual(launcher.session_command('new', 'base', '/home/u/x y', name='my-work'),
+                         ['ssh', '-t', '--', 'base', '"$HOME"/.local/bin/astro-session new --dir \'/home/u/x y\' --name my-work'])
+        self.assertEqual(launcher.session_command('pick', 'base', None, name='ignored'),
                          ['ssh', '-t', '--', 'base', '"$HOME"/.local/bin/astro-session pick'])
 
     def test_kitten_opens_a_pane_next_to_the_active_one(self):

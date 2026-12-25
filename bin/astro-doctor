@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Read-only diagnostics for an Astro installation."""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+
+SUPPORTED_KITTY = "0.49.2"
+CONFIG_FILES = (
+    "kitty.conf",
+    "window_title_bar.py",
+    "reload_pane_controls.py",
+    "astro_meta.py",
+    "astro_clipboard.py",
+    "astro_remote.py",
+    "ssh_input.conf",
+    "astro_sessions.py",
+    "astro_sessions.conf",
+    "astro_intro.py",
+    "astro.bash",
+    "astro_prompt.bash",
+)
+BIN_FILES = ("astro", "astro-session", "astro-shell", "astro-doctor")
+HOOK_BEGIN = "# >>> Astro greeting >>>"
+HOOK_END = "# <<< Astro greeting <<<"
+API_PROBE = """
+from kitty import fast_data_types as fdt
+from kitty.boss import Boss
+from kitty.layout.splits import Pair
+from kitty.window import Window
+from kitty.window_title_bar import WindowTitleData
+
+missing = []
+for name in ('handle_window_title_bar_mouse', 'set_active_window', 'set_active_tab', 'combine', 'run_kitten_with_metadata'):
+    if not callable(getattr(Boss, name, None)):
+        missing.append('Boss.' + name)
+for name in ('wcswidth', 'truncate_point_for_length', 'get_options'):
+    if not callable(getattr(fdt, name, None)):
+        missing.append('fdt.' + name)
+init_names = set(getattr(getattr(Window.__init__, '__code__', None), 'co_names', ()))
+for name in ('_title_bar_screen', 'needs_attention', 'has_activity_since_last_focus'):
+    if not (hasattr(Window, name) or name in init_names):
+        missing.append('Window.' + name)
+for name in ('serialize', 'unserialize'):
+    if not callable(getattr(Pair, name, None)):
+        missing.append('Pair.' + name)
+for field in ('needs_attention', 'has_activity_since_last_focus'):
+    if field not in getattr(WindowTitleData, '_fields', ()):
+        missing.append('WindowTitleData.' + field)
+if missing:
+    print(','.join(missing))
+    raise SystemExit(1)
+"""
+
+
+def _config_dir() -> Path:
+    return Path(
+        os.environ.get("KITTY_CONFIG_DIRECTORY")
+        or Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "kitty"
+    )
+
+
+def _load_meta():
+    candidates = (
+        Path(__file__).resolve().parents[1] / "config" / "astro_meta.py",
+        _config_dir() / "astro_meta.py",
+    )
+    for path in candidates:
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location("astro_meta", path)
+            if spec is not None and spec.loader is not None:
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                return module
+    return None
+
+
+_META = _load_meta()
+
+
+def _language() -> str:
+    if _META is not None:
+        return _META.language()
+    for name in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        if value := os.environ.get(name):
+            return "de" if value.lower().startswith("de") else "en"
+    return "en"
+
+
+def _t(lang: str, de: str, en: str) -> str:
+    return de if lang == "de" else en
+
+
+def _run(cmd: list[str], *, env: dict[str, str] | None = None, timeout: float = 5.0) -> subprocess.CompletedProcess[str] | None:
+    try:
+        return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _item(check_id: str, status: str, detail: str, fix: str | None = None) -> dict[str, str | None]:
+    return {"id": check_id, "status": status, "detail": detail, "fix": fix}
+
+
+def _check_kitty_version(kitty: str | None, lang: str) -> dict[str, str | None]:
+    if not kitty:
+        return _item(
+            "kitty_version", "fail",
+            _t(lang, "kitty nicht gefunden", "kitty not found"),
+            _t(lang, f"kitty {SUPPORTED_KITTY} installieren", f"Install kitty {SUPPORTED_KITTY}"),
+        )
+    result = _run([kitty, "--version"])
+    if result is None or result.returncode != 0:
+        return _item("kitty_version", "fail", _t(lang, "kitty --version fehlgeschlagen", "kitty --version failed"))
+    parts = result.stdout.strip().split()
+    version = parts[1] if len(parts) >= 2 else result.stdout.strip()
+    if version == SUPPORTED_KITTY:
+        return _item("kitty_version", "ok", f"kitty {version}")
+    return _item(
+        "kitty_version", "warn",
+        _t(lang, f"kitty {version} gefunden (getestet: {SUPPORTED_KITTY})",
+           f"found kitty {version} (tested: {SUPPORTED_KITTY})"),
+        _t(lang, "Interne Kitty-APIs mit astro-doctor prüfen", "Verify internal kitty APIs with astro-doctor"),
+    )
+
+
+def _check_kitty_apis(kitty: str | None, lang: str) -> dict[str, str | None]:
+    if not kitty:
+        return _item("kitty_apis", "warn", _t(lang, "übersprungen (kitty fehlt)", "skipped (kitty missing)"))
+    env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "KITTY_WINDOW_ID")}
+    result = _run([kitty, "+runpy", API_PROBE], env=env, timeout=5.0)
+    if result is None:
+        return _item("kitty_apis", "fail", _t(lang, "kitty +runpy fehlgeschlagen oder Zeitüberschreitung", "kitty +runpy failed or timed out"))
+    if result.returncode == 0:
+        return _item("kitty_apis", "ok", _t(lang, "Alle benötigten Kitty-APIs vorhanden", "All required kitty APIs present"))
+    missing = (result.stdout or result.stderr).strip() or f"exit {result.returncode}"
+    return _item(
+        "kitty_apis", "fail",
+        _t(lang, f"Fehlende Kitty-APIs: {missing}", f"Missing kitty APIs: {missing}"),
+        _t(lang, f"kitty {SUPPORTED_KITTY} nutzen oder Astro aktualisieren", f"Use kitty {SUPPORTED_KITTY} or update Astro"),
+    )
+
+
+def _check_installed_files(config_dir: Path, bin_dir: Path, data_dir: Path, source_root: Path | None, lang: str) -> dict[str, str | None]:
+    missing: list[str] = []
+    stale: list[str] = []
+    font_path = data_dir / "fonts" / "astro-pane-controls" / "AstroPaneControls.ttf"
+    compare = source_root is not None and (source_root / "config").is_dir() and source_root.joinpath("config").resolve() != config_dir.resolve()
+    for name in CONFIG_FILES:
+        installed = config_dir / name
+        if not installed.is_file():
+            missing.append(str(installed))
+        elif compare:
+            src = source_root / "config" / name
+            if src.is_file() and installed.read_bytes() != src.read_bytes():
+                stale.append(name)
+    for name in BIN_FILES:
+        installed = bin_dir / name
+        if not installed.is_file() or not os.access(installed, os.X_OK):
+            missing.append(str(installed))
+        elif compare:
+            src = source_root / "bin" / name
+            if src.is_file() and installed.read_bytes() != src.read_bytes():
+                stale.append(f"bin/{name}")
+    if not font_path.is_file():
+        missing.append(str(font_path))
+    if missing:
+        return _item(
+            "installed_files", "fail",
+            _t(lang, f"Fehlend: {', '.join(missing)}", f"Missing: {', '.join(missing)}"),
+            "./install.sh",
+        )
+    if stale:
+        return _item(
+            "installed_files", "warn",
+            _t(lang, f"Veraltet gegenüber Checkout: {', '.join(stale)}", f"Out of sync with checkout: {', '.join(stale)}"),
+            "./install.sh",
+        )
+    return _item("installed_files", "ok", _t(lang, "Installierte Dateien vollständig", "Installed files complete"))
+
+
+def _check_bashrc_hook(bashrc: Path, lang: str) -> dict[str, str | None]:
+    if not bashrc.is_file():
+        return _item(
+            "bashrc_hook", "warn",
+            _t(lang, f"{bashrc} existiert nicht", f"{bashrc} does not exist"),
+            "./install.sh",
+        )
+    try:
+        lines = bashrc.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as error:
+        return _item("bashrc_hook", "fail", str(error))
+    starts = [i for i, line in enumerate(lines) if line == HOOK_BEGIN]
+    ends = [i for i, line in enumerate(lines) if line == HOOK_END]
+    if not starts and not ends:
+        return _item(
+            "bashrc_hook", "warn",
+            _t(lang, "Astro-Hook fehlt in bashrc", "Astro hook not present in bashrc"),
+            "./install.sh",
+        )
+    if len(starts) != 1 or len(ends) != 1 or starts[0] >= ends[0]:
+        return _item(
+            "bashrc_hook", "fail",
+            _t(lang, "Mehrdeutige Astro-Hook-Marker in bashrc", "Ambiguous Astro hook markers in bashrc"),
+            _t(lang, "Marker manuell bereinigen", "Clean up hook markers manually"),
+        )
+    return _item("bashrc_hook", "ok", _t(lang, "Astro-Hook gültig", "Astro hook valid"))
+
+
+def _check_path(bin_dir: Path, lang: str) -> dict[str, str | None]:
+    path_entries = {Path(p).resolve() for p in os.environ.get("PATH", "").split(os.pathsep) if p}
+    in_path = bin_dir.resolve() in path_entries
+    missing = [name for name in ("astro", "astro-session", "astro-doctor") if not shutil.which(name)]
+    if in_path and not missing:
+        return _item("path", "ok", f"{bin_dir}")
+    detail = _t(lang, f"{bin_dir} fehlt im PATH", f"{bin_dir} is not on PATH") if not in_path else _t(
+        lang, f"Nicht im PATH: {', '.join(missing)}", f"Not found on PATH: {', '.join(missing)}"
+    )
+    fix = f'export PATH="{bin_dir}:$PATH"' if not in_path else "./install.sh"
+    return _item("path", "warn", detail, fix)
+
+
+def _check_clipboard_tools(lang: str) -> dict[str, str | None]:
+    missing: list[str] = []
+    if not shutil.which("timeout"):
+        missing.append("timeout")
+    has_wl = bool(shutil.which("wl-paste"))
+    has_xclip = bool(shutil.which("xclip"))
+    if os.environ.get("WAYLAND_DISPLAY"):
+        if not has_wl and not (os.environ.get("DISPLAY") and has_xclip):
+            missing.append("wl-paste")
+    elif not has_xclip and not has_wl:
+        missing.append("xclip")
+    if missing:
+        return _item(
+            "clipboard_tools", "warn",
+            _t(lang, f"Fehlende Werkzeuge: {', '.join(missing)}", f"Missing tools: {', '.join(missing)}"),
+            _t(lang, "wl-clipboard/xclip bzw. coreutils installieren", "Install wl-clipboard/xclip and coreutils"),
+        )
+    tools = [name for name in ("wl-paste", "xclip", "timeout") if shutil.which(name)]
+    return _item("clipboard_tools", "ok", ", ".join(tools))
+
+
+def _configured_session_host(config_dir: Path) -> str | None:
+    try:
+        lines = (config_dir / "astro_session_host").read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    host = next((line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")), "")
+    local = {"", "localhost", socket.gethostname(), socket.gethostname().split(".")[0]}
+    return None if host in local else host
+
+
+def _check_shpool(config_dir: Path, lang: str) -> dict[str, str | None]:
+    issues: list[str] = []
+    notes: list[str] = []
+    fixes: list[str] = []
+    host = _configured_session_host(config_dir)
+    if host:
+        notes.append(f"host={host}")
+    shpool_bin = shutil.which("shpool") or str(Path.home() / ".cargo/bin/shpool")
+    has_shpool = os.access(shpool_bin, os.X_OK)
+    if not has_shpool:
+        if not host:
+            issues.append(_t(lang, "shpool fehlt (Plain-Shell-Fallback)", "shpool missing (plain shell fallback)"))
+            fixes.append("cargo install shpool")
+    else:
+        listing = _run([shpool_bin, "list", "--json"])
+        if listing is None or listing.returncode != 0:
+            err = ((listing.stderr or listing.stdout).strip() if listing else "timeout")
+            issues.append(_t(lang, f"shpool list: {err}", f"shpool list: {err}"))
+        else:
+            try:
+                count = len(json.loads(listing.stdout).get("sessions", []))
+                notes.append(f"{count} sessions")
+            except (ValueError, TypeError, AttributeError):
+                issues.append(_t(lang, "ungültiges JSON von shpool list", "invalid JSON from shpool list"))
+        if shutil.which("systemctl"):
+            oom = _run(["systemctl", "--user", "show", "-p", "OOMPolicy", "--value", "shpool.service"])
+            if oom is not None and oom.returncode == 0:
+                policy = oom.stdout.strip()
+                if policy and policy != "continue":
+                    issues.append(f"shpool.service OOMPolicy={policy}")
+                    fixes.append("OOMPolicy=continue")
+        inotify = Path("/proc/sys/fs/inotify/max_user_instances")
+        if inotify.is_file():
+            try:
+                limit = int(inotify.read_text(encoding="utf-8").strip())
+                if limit < 512:
+                    issues.append(f"inotify max_user_instances={limit}")
+                    fixes.append("fs.inotify.max_user_instances = 2048")
+            except (OSError, ValueError):
+                pass
+    if shutil.which("infocmp"):
+        term = _run(["infocmp", "xterm-kitty"])
+        if term is None or term.returncode != 0:
+            issues.append(_t(lang, "xterm-kitty terminfo fehlt", "xterm-kitty terminfo missing"))
+            fixes.append("infocmp -a xterm-kitty | tic -x -o ~/.terminfo /dev/stdin")
+    if issues:
+        return _item("shpool", "warn", "; ".join(notes + issues), "; ".join(fixes) or None)
+    return _item("shpool", "ok", "; ".join(notes) or _t(lang, "ok", "ok"))
+
+
+def collect_checks(source_root: Path | None = None) -> list[dict[str, str | None]]:
+    lang = _language()
+    config_dir = _config_dir()
+    bin_dir = Path(os.environ.get("ASTRO_BIN_DIRECTORY") or Path.home() / ".local/bin")
+    data_dir = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    bashrc = Path(os.environ.get("ASTRO_BASHRC") or Path.home() / ".bashrc")
+    kitty = shutil.which("kitty")
+    return [
+        _check_kitty_version(kitty, lang),
+        _check_kitty_apis(kitty, lang),
+        _check_installed_files(config_dir, bin_dir, data_dir, source_root, lang),
+        _check_bashrc_hook(bashrc, lang),
+        _check_path(bin_dir, lang),
+        _check_clipboard_tools(lang),
+        _check_shpool(config_dir, lang),
+    ]
+
+
+def format_report(checks: list[dict[str, str | None]], *, use_color: bool = False) -> str:
+    colors = {"ok": "\x1b[32m", "warn": "\x1b[33m", "fail": "\x1b[31m"}
+    reset = "\x1b[0m"
+    lines = []
+    for entry in checks:
+        status = str(entry["status"])
+        tag = status.upper().ljust(4)
+        if use_color and status in colors:
+            tag = f"{colors[status]}{tag}{reset}"
+        line = f"[{tag}] {entry['id']}: {entry['detail']}"
+        if entry.get("fix"):
+            line += f"  (fix: {entry['fix']})"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="astro-doctor", description=(__doc__ or "").split("\n\n")[0])
+    parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    args = parser.parse_args(argv)
+    candidate_root = Path(__file__).resolve().parents[1]
+    source_root = candidate_root if (candidate_root / "config" / "kitty.conf").is_file() else None
+    checks = collect_checks(source_root)
+    ok = not any(item["status"] == "fail" for item in checks)
+    if args.json:
+        print(json.dumps({"language": _language(), "ok": ok, "checks": checks}, indent=2))
+    else:
+        use_color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+        print(format_report(checks, use_color=use_color))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

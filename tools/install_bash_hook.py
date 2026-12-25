@@ -126,6 +126,20 @@ def preflight_output(path: Path, source: Path | None = None) -> None:
         raise PermissionError(f'Cannot replace output in sticky directory: {path}')
 
 
+def remove_hook_content(content: str) -> str:
+    lines = content.splitlines(keepends=True)
+    starts = [i for i, line in enumerate(lines) if line.rstrip('\r\n') == BEGIN]
+    ends = [i for i, line in enumerate(lines) if line.rstrip('\r\n') == END]
+    if not starts and not ends:
+        return content
+    if len(starts) != 1 or len(ends) != 1 or starts[0] >= ends[0]:
+        raise ValueError('Ambiguous Astro hook markers; refusing to alter bashrc')
+    start = starts[0]
+    if start > 0 and lines[start - 1] == '\n' and ends[0] + 1 == len(lines):
+        start -= 1
+    return ''.join(lines[:start]) + ''.join(lines[ends[0] + 1:])
+
+
 def hook_update(bashrc: Path) -> tuple[str, str]:
     # Read without universal-newline translation: preserve unrelated CRLF text.
     if bashrc.exists():
@@ -221,6 +235,51 @@ def install_hook(bashrc: Path, backup: Path) -> None:
             os.close(lock)
 
 
+def remove_hook(bashrc: Path, backup: Path | None = None) -> bool:
+    """Atomically remove the managed Astro block from bashrc under lock."""
+    if not bashrc.exists():
+        return False
+    if not bashrc.is_file():
+        raise ValueError(f'Bash hook target must be a regular file: {bashrc}')
+    with bashrc.open(encoding='utf-8', newline='') as handle:
+        content = handle.read()
+    updated = remove_hook_content(content)
+    if updated == content:
+        return False
+    target = bashrc.resolve()
+    lock = private_lock(target.with_name(f'.{target.name}.astro.lock'))
+    temporary = None
+    try:
+        expected = hook_snapshot(bashrc)
+        if expected[0] != target:
+            raise OSError(f'Bash hook target changed concurrently: {bashrc}')
+        updated = remove_hook_content(expected[1])
+        if updated == expected[1]:
+            return False
+        mode = stat.S_IMODE(expected[2][2]) if expected[2] is not None else 0o600
+        fd, temporary = tempfile.mkstemp(prefix=f'.{target.name}.astro-', dir=target.parent)
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='') as handle:
+            os.fchmod(handle.fileno(), mode)
+            handle.write(updated)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if hook_snapshot(bashrc) != expected:
+            raise OSError(f'Bash hook target changed concurrently: {bashrc}')
+        if backup is not None and expected[2] is not None:
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(target, backup)
+        if hook_snapshot(bashrc) != expected:
+            raise OSError(f'Bash hook target changed concurrently: {bashrc}')
+        os.replace(temporary, target)
+        return True
+    finally:
+        try:
+            if temporary is not None:
+                Path(temporary).unlink(missing_ok=True)
+        finally:
+            os.close(lock)
+
+
 def restore_hook(bashrc: Path, backup: Path) -> None:
     """Atomically restore a backed-up bashrc to its resolved target under lock."""
     try:
@@ -276,15 +335,18 @@ if __name__ == '__main__':
             raise SystemExit(1) from error
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true', help='validate without writing')
+    parser.add_argument('--remove', action='store_true', help='remove the Astro block from bashrc')
     parser.add_argument('--restore', action='store_true', help='restore bashrc from backup')
     parser.add_argument('bashrc', type=Path)
     parser.add_argument('backup', type=Path, nargs='?')
     args = parser.parse_args()
-    if not args.check and args.backup is None:
-        parser.error('backup path is required unless --check is used')
+    if not args.check and not args.remove and args.backup is None:
+        parser.error('backup path is required unless --check or --remove is used')
     try:
         if args.check:
             hook_update(args.bashrc)
+        elif args.remove:
+            remove_hook(args.bashrc, args.backup)
         elif args.restore:
             restore_hook(args.bashrc, args.backup)
         else:

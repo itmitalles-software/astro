@@ -4,6 +4,7 @@
 In a pane running an ssh client the file is uploaded over a second connection
 with the same options, so the pasted path exists where the remote program runs.
 """
+import importlib.util
 import os
 from pathlib import Path
 import select
@@ -21,6 +22,13 @@ MAX_IMAGE_AGE_SECONDS = 7 * 86400
 UPLOAD_TIMEOUT_SECONDS = 30
 UPLOAD_POLL_SECONDS = 0.05
 
+IMAGE_FORMATS = (
+    ('image/png', '.png', lambda data: data.startswith(b'\x89PNG\r\n\x1a\n')),
+    ('image/jpeg', '.jpg', lambda data: data.startswith(b'\xff\xd8\xff')),
+    ('image/webp', '.webp', lambda data: len(data) >= 12 and data[:4] == b'RIFF' and data[8:12] == b'WEBP'),
+)
+IMAGE_SUFFIXES = tuple(suffix for _, suffix, _ in IMAGE_FORMATS)
+
 # Options that decide where and how ssh connects. Everything else, such as
 # port forwards, must not be repeated by the upload connection.
 SSH_CONNECTION_OPTIONS = frozenset('BbcFiJlmoPpS')
@@ -29,17 +37,42 @@ SSH_CONNECTION_FLAGS = frozenset('46')
 # ssh keeps the first value of an option, so these win over the user's config.
 SSH_UPLOAD_OPTIONS = ('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'ClearAllForwardings=yes',
                       '-o', 'PermitLocalCommand=no', '-o', 'RemoteCommand=none', '-o', 'RequestTTY=no')
-# POSIX sh: same private directory and limits as the local cache, which also
-# leaves symlinks alone.
-REMOTE_SAVE_SCRIPT = (
-    'umask 077; dir="${XDG_CACHE_HOME:-$HOME/.cache}/astro/clipboard"; mkdir -p "$dir" || exit; chmod 700 "$dir" || exit; '
-    'file=$(mktemp "$dir/screenshot-XXXXXXXXXX") || exit; '
-    'if ! cat >"$file" || ! mv "$file" "$file.png"; then rm -f "$file"; exit 1; fi; '
-    'saved() { find "$dir" -maxdepth 1 -type f -name "screenshot-*.png" "$@"; }; '
-    f'saved -mtime +{MAX_IMAGE_AGE_SECONDS // 86400} -exec rm -f {{}} +; '
-    f'saved -exec ls -1t -- {{}} + | tail -n +{MAX_SAVED_IMAGES + 1} | '
-    'while IFS= read -r old; do rm -f "$old"; done; printf "%s\\n" "$file.png"'
-)
+
+
+def _load_meta():
+    path = Path(__file__).resolve().with_name('astro_meta.py')
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location('astro_meta', path)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_META = _load_meta()
+
+
+def remote_save_script(suffix: str = '.png') -> str:
+    """POSIX sh: same private directory and limits as the local cache."""
+    if suffix not in IMAGE_SUFFIXES:
+        raise ValueError(f'Unsupported image suffix: {suffix}')
+    name_expr = ' -o '.join(f'-name "screenshot-*{ext}"' for ext in IMAGE_SUFFIXES)
+    return (
+        'umask 077; dir="${XDG_CACHE_HOME:-$HOME/.cache}/astro/clipboard"; mkdir -p "$dir" || exit; chmod 700 "$dir" || exit; '
+        'file=$(mktemp "$dir/screenshot-XXXXXXXXXX") || exit; '
+        f'if ! cat >"$file" || ! mv "$file" "$file{suffix}"; then rm -f "$file"; exit 1; fi; '
+        f'saved() {{ find "$dir" -maxdepth 1 -type f \\( {name_expr} \\) "$@"; }}; '
+        f'saved -mtime +{MAX_IMAGE_AGE_SECONDS // 86400} -exec rm -f {{}} +; '
+        f'saved -exec ls -1t -- {{}} + | tail -n +{MAX_SAVED_IMAGES + 1} | '
+        'while IFS= read -r old; do rm -f "$old"; done; '
+        f'printf "%s\\n" "$file{suffix}"'
+    )
+
+
+# Backwards-compatible constant for PNG uploads.
+REMOTE_SAVE_SCRIPT = remote_save_script('.png')
 
 
 def _prune_clipboard_cache(cache: Path, keep: Path | None = None) -> None:
@@ -51,7 +84,7 @@ def _prune_clipboard_cache(cache: Path, keep: Path | None = None) -> None:
     try:
         with os.scandir(cache) as it:
             for entry in it:
-                if not (entry.name.startswith('screenshot-') and entry.name.endswith('.png')):
+                if not (entry.name.startswith('screenshot-') and entry.name.endswith(IMAGE_SUFFIXES)):
                     continue
                 try:
                     st = entry.stat(follow_symlinks=False)
@@ -107,39 +140,46 @@ def read_bounded(command: list[str], limit: int, timeout: float) -> bytes:
 
 
 def clipboard_image() -> str:
-    """Return a saved PNG path, or an empty string for native text fallback."""
+    """Return a saved PNG/JPEG/WebP path, or an empty string for native text fallback."""
     backends = []
     if os.environ.get('WAYLAND_DISPLAY'):
-        backends.append((['wl-paste', '--list-types'], ['wl-paste', '--no-newline', '--type', 'image/png']))
+        backends.append((['wl-paste', '--list-types'],
+                         lambda mime: ['wl-paste', '--no-newline', '--type', mime]))
         if os.environ.get('DISPLAY'):
             backends.append((['xclip', '-selection', 'clipboard', '-out', '-target', 'TARGETS'],
-                             ['xclip', '-selection', 'clipboard', '-out', '-target', 'image/png']))
+                             lambda mime: ['xclip', '-selection', 'clipboard', '-out', '-target', mime]))
     else:
         backends.append((['xclip', '-selection', 'clipboard', '-out', '-target', 'TARGETS'],
-                         ['xclip', '-selection', 'clipboard', '-out', '-target', 'image/png']))
+                         lambda mime: ['xclip', '-selection', 'clipboard', '-out', '-target', mime]))
     saved = None
     try:
         types = None
-        image_cmd = None
-        for index, (types_cmd, candidate_image_cmd) in enumerate(backends):
+        image_cmd_for = None
+        for index, (types_cmd, candidate_builder) in enumerate(backends):
             try:
                 types = read_bounded(types_cmd, 64 * 1024, 2)
-                image_cmd = candidate_image_cmd
+                image_cmd_for = candidate_builder
                 break
             except FileNotFoundError:
                 if index + 1 == len(backends):
                     raise
-        assert types is not None and image_cmd is not None
-        if b'image/png' not in types.splitlines():
+        assert types is not None and image_cmd_for is not None
+        available = set(types.splitlines())
+        selected = next(
+            ((mime, suffix, valid) for mime, suffix, valid in IMAGE_FORMATS if mime.encode('ascii') in available),
+            None,
+        )
+        if selected is None:
             return ''
-        data = read_bounded(image_cmd, MAX_IMAGE_BYTES, 5)
-        if not data.startswith(b'\x89PNG\r\n\x1a\n'):
+        mime, suffix, is_valid = selected
+        data = read_bounded(image_cmd_for(mime), MAX_IMAGE_BYTES, 5)
+        if not is_valid(data):
             return ''
         cache = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'astro' / 'clipboard'
         cache.mkdir(parents=True, exist_ok=True, mode=0o700)
         cache.chmod(0o700)
         # Unique files must survive subsequent copies and the kitten process.
-        with tempfile.NamedTemporaryFile(prefix='screenshot-', suffix='.png', dir=cache, delete=False) as image:
+        with tempfile.NamedTemporaryFile(prefix='screenshot-', suffix=suffix, dir=cache, delete=False) as image:
             saved = Path(image.name)
             image.write(data)
         # Closing/flushing the file must succeed before handing its path to a CLI.
@@ -179,12 +219,13 @@ def ssh_connection_args(cmdline: list[str]) -> list[str] | None:
     return None
 
 
-def ssh_upload_command(cmdline: list[str]) -> list[str] | None:
+def ssh_upload_command(cmdline: list[str], suffix: str = '.png') -> list[str] | None:
     """Build the command that stores stdin next to the remote program."""
     connection = ssh_connection_args(cmdline)
     if connection is None:
         return None
-    return [cmdline[0], *SSH_UPLOAD_OPTIONS, *connection, 'sh -c ' + shlex.quote(REMOTE_SAVE_SCRIPT)]
+    script = remote_save_script(suffix)
+    return [cmdline[0], *SSH_UPLOAD_OPTIONS, *connection, 'sh -c ' + shlex.quote(script)]
 
 
 def window_ssh_cmdline(window) -> list[str] | None:
@@ -197,14 +238,22 @@ def window_ssh_cmdline(window) -> list[str] | None:
 
 
 def _is_german() -> bool:
+    config_dir = None
     try:
-        from kitty.constants import config_dir
+        from kitty.constants import config_dir as kitty_config_dir
 
-        chosen = (Path(config_dir) / 'pane_controls_lang').read_text().strip().lower()
-        if chosen in ('de', 'en'):
-            return chosen == 'de'
+        config_dir = kitty_config_dir
     except Exception:
         pass
+    if _META is not None:
+        return _META.language(config_dir) == 'de'
+    if config_dir is not None:
+        try:
+            chosen = (Path(config_dir) / 'pane_controls_lang').read_text().strip().lower()
+            if chosen in ('de', 'en'):
+                return chosen == 'de'
+        except Exception:
+            pass
     locale = os.environ.get('LC_ALL') or os.environ.get('LC_MESSAGES') or os.environ.get('LANG', '')
     return locale.lower().startswith('de')
 
@@ -212,9 +261,27 @@ def _is_german() -> bool:
 def _is_safe_remote_path(remote: str) -> bool:
     return (
         remote.startswith('/')
-        and remote.endswith('.png')
+        and remote.endswith(IMAGE_SUFFIXES)
         and not any(ord(ch) < 32 or ord(ch) == 127 or 0x80 <= ord(ch) <= 0x9F for ch in remote)
     )
+
+
+def _set_uploading(boss, window_id: int, active: bool) -> None:
+    try:
+        state = getattr(boss, '_kitty_pane_buttons_state_v1', None)
+        if not isinstance(state, dict):
+            return
+        uploading = state.setdefault('uploading', set())
+        if active:
+            uploading.add(window_id)
+        else:
+            uploading.discard(window_id)
+        window = boss.window_id_map.get(window_id)
+        tab = window.tabref() if window is not None and callable(getattr(window, 'tabref', None)) else None
+        if tab is not None and callable(getattr(tab, 'update_window_title_bars', None)):
+            tab.update_window_title_bars()
+    except Exception:
+        pass
 
 
 def report_upload_failure(boss, detail: str) -> None:
@@ -241,6 +308,7 @@ def upload_image(boss, window_id: int, image_path: str, command: list[str],
         local.unlink(missing_ok=True)
         report_upload_failure(boss, str(error))
         return
+    _set_uploading(boss, window_id, True)
     deadline = time.monotonic() + UPLOAD_TIMEOUT_SECONDS
 
     def poll(timer_id: int) -> None:
@@ -266,6 +334,7 @@ def upload_image(boss, window_id: int, image_path: str, command: list[str],
             output.close()
             errors.close()
             local.unlink(missing_ok=True)
+            _set_uploading(boss, window_id, False)
         remote = lines[-1] if lines else ''
         if status != 0 or not _is_safe_remote_path(remote):
             report_upload_failure(boss, detail.splitlines()[-1] if detail else f'exit {status}')
@@ -296,7 +365,8 @@ def handle_result(args, image_path, target_window_id, boss):
         if ssh_cmdline is None:
             window.paste_with_actions(shlex.quote(image_path) + ' ')
             return
-        command = ssh_upload_command(ssh_cmdline)
+        suffix = Path(image_path).suffix.lower()
+        command = ssh_upload_command(ssh_cmdline, suffix=suffix if suffix in IMAGE_SUFFIXES else '.png')
         if command is None:
             Path(image_path).unlink(missing_ok=True)
             report_upload_failure(boss, ' '.join(ssh_cmdline))

@@ -35,12 +35,15 @@ def local_program() -> str:
     return shutil.which('astro-session') or str(Path.home() / '.local/bin/astro-session')
 
 
-def session_command(action: str, host: str | None, directory: str | None) -> list[str]:
+def session_command(action: str, host: str | None, directory: str | None,
+                    name: str | None = None) -> list[str]:
     arguments = [action]
     if action == 'new' and directory:
         # Both machines share the ~/github layout; elsewhere the session
         # starts in the remote home directory.
         arguments += ['--dir', directory]
+    if action == 'new' and name:
+        arguments += ['--name', name]
     if host is None:
         return [local_program(), *arguments]
     remote = ' '.join([REMOTE_PROGRAM, *map(shlex.quote, arguments)])

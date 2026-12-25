@@ -214,6 +214,32 @@ with patch.object(m.shutil,'copy2',side_effect=pause): m.install_hook(Path(sys.a
             self.assertFalse(backup.exists())
             self.assertEqual(list(folder.glob('.managed.astro-*')),[])
 
+    def test_remove_hook_inverts_install_preserves_symlink_and_refuses_bad_markers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            target = folder / 'managed'
+            target.write_text('# original\r\n')
+            target.chmod(0o640)
+            link = folder / 'bashrc'
+            link.symlink_to(target)
+            backup = folder / 'backup'
+            hook.install_hook(link, backup)
+            self.assertIn(hook.BEGIN, target.read_text())
+            self.assertTrue(hook.remove_hook(link))
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(target.read_bytes(), b'# original\r\n')
+            self.assertEqual(target.stat().st_mode & 0o777, 0o640)
+            self.assertFalse(hook.remove_hook(link))
+            target.write_text(hook.BEGIN + '\n')
+            with self.assertRaisesRegex(ValueError, 'Ambiguous'):
+                hook.remove_hook(link)
+            python = shutil.which('python3')
+            assert python is not None
+            target.write_text(hook.BLOCK)
+            result = subprocess.run([python, str(PATH), '--remove', str(link)], capture_output=True, text=True, timeout=3)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(target.read_text(), '')
+
 
 if __name__=='__main__':
     unittest.main()

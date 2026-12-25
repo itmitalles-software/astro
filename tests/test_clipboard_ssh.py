@@ -86,35 +86,52 @@ class SshCommandTests(unittest.TestCase):
             self.assertFalse(img.exists())
             boss.show_error.assert_called_once()
 
-        # 2. Control characters in remote path are rejected.
+        # 2. Control characters and unsupported extensions in remote path are rejected.
         self.assertFalse(module._is_safe_remote_path('/tmp/a\x1b[31mb.png'))
         self.assertFalse(module._is_safe_remote_path('/tmp/a\nb.png'))
+        self.assertFalse(module._is_safe_remote_path('/tmp/a.txt'))
         self.assertTrue(module._is_safe_remote_path('/home/u/.cache/astro/clipboard/screenshot-abc.png'))
+        self.assertTrue(module._is_safe_remote_path('/home/u/.cache/astro/clipboard/screenshot-abc.jpg'))
+        self.assertTrue(module._is_safe_remote_path('/home/u/.cache/astro/clipboard/screenshot-abc.webp'))
 
-        # 3. Finished upload refuses to paste if SSH exited or changed.
+        # 3. Finished upload refuses to paste if SSH exited or changed, and clears uploading state.
         with tempfile.TemporaryDirectory() as tmp:
-            img = Path(tmp) / 'shot.png'
-            img.write_bytes(b'\x89PNG')
+            img = Path(tmp) / 'shot.jpg'
+            img.write_bytes(b'\xff\xd8\xff')
             removed.clear()
 
             def fake_popen(cmd, stdin, stdout, stderr, start_new_session):
-                stdout.write(b'/home/u/.cache/astro/clipboard/screenshot-1.png\n')
+                stdout.write(b'/home/u/.cache/astro/clipboard/screenshot-1.jpg\n')
                 stdout.flush()
                 p = MagicMock(pid=111)
                 p.poll.return_value = 0
                 return p
 
+            tab = MagicMock()
             window = pane('bash')
-            boss = MagicMock(window_id_map={1: window})
+            window.tabref = lambda: tab
+            state = {'uploading': set()}
+            boss = MagicMock(window_id_map={1: window}, _kitty_pane_buttons_state_v1=state)
             with patch('kitty.fast_data_types.add_timer', side_effect=fake_add_timer), \
                     patch('kitty.fast_data_types.remove_timer', side_effect=fake_remove_timer), \
                     patch.object(module.subprocess, 'Popen', side_effect=fake_popen):
                 module.upload_image(boss, 1, str(img), ['ssh', 'host'], ssh_cmdline=['ssh', 'host'])
+                self.assertIn(1, state['uploading'])
                 callbacks.pop()(77)
+            self.assertNotIn(1, state['uploading'])
+            self.assertEqual(tab.update_window_title_bars.call_count, 2)
             self.assertEqual(removed, [77])
             self.assertFalse(img.exists())
             window.paste_with_actions.assert_not_called()
             boss.show_error.assert_called_once()
+
+    def test_is_german_works_without_astro_meta_module(self):
+        module = load('astro_clipboard')
+        with tempfile.TemporaryDirectory() as cfg:
+            Path(cfg, 'pane_controls_lang').write_text('de\n')
+            with patch.object(module, '_META', None), patch('kitty.constants.config_dir', cfg), \
+                    patch.dict(os.environ, LC_ALL='en_US.UTF-8'):
+                self.assertTrue(module._is_german())
 
     def test_report_upload_failure_honors_pane_controls_lang(self):
         module = load('astro_clipboard')
@@ -132,9 +149,10 @@ class SshCommandTests(unittest.TestCase):
 
 
 class RemoteSaveTests(unittest.TestCase):
-    def save(self, home, data):
+    def save(self, home, data, suffix='.png'):
         env = {'HOME': home, 'PATH': os.environ['PATH']}
-        return subprocess.run(['sh', '-c', load('astro_clipboard').REMOTE_SAVE_SCRIPT], input=data, env=env,
+        script = load('astro_clipboard').remote_save_script(suffix)
+        return subprocess.run(['sh', '-c', script], input=data, env=env,
                               capture_output=True, check=True).stdout.decode().strip()
 
     def test_image_is_stored_privately_and_reported(self):
@@ -142,12 +160,13 @@ class RemoteSaveTests(unittest.TestCase):
             cache = Path(home) / '.cache/astro/clipboard'
             cache.mkdir(parents=True)
             cache.chmod(0o755)
-            path = Path(self.save(home, b'\x89PNG data'))
-            self.assertEqual(path.parent, cache)
-            self.assertEqual(path.suffix, '.png')
-            self.assertEqual(path.read_bytes(), b'\x89PNG data')
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-            self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+            for suffix, payload in (('.png', b'\x89PNG data'), ('.jpg', b'\xff\xd8\xffdata'), ('.webp', b'RIFFdataWEBP')):
+                path = Path(self.save(home, payload, suffix))
+                self.assertEqual(path.parent, cache)
+                self.assertEqual(path.suffix, suffix)
+                self.assertEqual(path.read_bytes(), payload)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
 
     def test_only_old_or_excess_regular_files_are_pruned(self):
         with tempfile.TemporaryDirectory() as home:
@@ -158,12 +177,13 @@ class RemoteSaveTests(unittest.TestCase):
             linked = cache / 'screenshot-linked.png'
             linked.symlink_to(archive)
             os.utime(linked, (1, 1), follow_symlinks=False)
-            aged = cache / 'screenshot-aged.png'
+            aged = cache / 'screenshot-aged.jpg'
             aged.touch()
             os.utime(aged, (1, 1))
             for index in range(55):
-                (cache / f'screenshot-{index:02}.png').touch()
-            self.save(home, b'new')
+                ext = ('.png', '.jpg', '.webp')[index % 3]
+                (cache / f'screenshot-{index:02}{ext}').touch()
+            self.save(home, b'new', '.webp')
             self.assertTrue(linked.is_symlink())
             self.assertFalse(aged.exists())
             regular = [path for path in cache.iterdir() if not path.is_symlink()]
@@ -208,6 +228,11 @@ class GestureTests(unittest.TestCase):
         self.press(pane('ssh', 'base'), 'ctrl+shift+v')
         self.assertEqual(self.boss.paste_from_clipboard.call_count, 2)
         self.boss.run_kitten_with_metadata.assert_called_once()
+
+    def test_clipboard_has_image_accepts_jpeg_and_webp(self):
+        for mime, expected in (('image/png', True), ('image/jpeg', True), ('image/webp', True), ('text/plain', False)):
+            self.boss.clipboard.get_available_mime_types_for_paste.return_value = [mime]
+            self.assertEqual(self.module.clipboard_has_image(self.boss), expected)
 
 
 if __name__ == '__main__':

@@ -1,0 +1,196 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Shared metadata, language, session-title, and display-width helpers for Astro."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import unicodedata
+
+# Agent CLIs by foreground process name: badge glyph, label, and optional RGB color.
+AGENTS: dict[str, tuple[str, str, str | None]] = {
+    "claude": ("\u273b", "Claude", None),
+    "codex": ("\u203a_", "Codex", None),
+    "hermes": ("\u2624", "Hermes", None),
+    "agy": ("\u203a_", "agy", None),
+}
+SHELL_COMMS = ("bash", "sh", "zsh", "fish", "dash", "login")
+BAD_TITLE_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+UUID_RE = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+_MIXED_HEX4_SESSION = re.compile(r"^[A-Za-z0-9_.-]+-(?=.*[0-9])(?=.*[a-f])[0-9a-f]{4}$")
+_NUMERIC_OR_HEX4_SESSION = re.compile(r"^([A-Za-z0-9_.-]+)-(?:[0-9a-f]{4}|[1-9][0-9]?)$")
+_AGY_TITLE_RE = re.compile(r'^\s*title\s*:\s*("(?:[^"\\]|\\.)*")', re.M)
+
+
+def config_directory() -> Path:
+    return Path(
+        os.environ.get("KITTY_CONFIG_DIRECTORY")
+        or Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "kitty"
+    )
+
+
+def language(config_dir: str | Path | None = None) -> str:
+    """Follow Astro's pane_controls_lang override, then the system locale."""
+    directory = Path(config_dir) if config_dir is not None else config_directory()
+    try:
+        chosen = (directory / "pane_controls_lang").read_text(encoding="utf-8", errors="replace").strip().lower()
+        if chosen in ("de", "en"):
+            return chosen
+    except OSError:
+        pass
+    for name in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        if value := os.environ.get(name):
+            return "de" if value.lower().startswith("de") else "en"
+    return "en"
+
+
+def clean_title(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    return BAD_TITLE_CHARS.sub("", value).strip() or None
+
+
+def sanitize_dir_prefix(cwd: str) -> str:
+    name = os.path.basename(cwd.rstrip("/"))
+    return re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-.")[:24]
+
+
+def is_generated_session(name: str, cwd: str | None = None) -> bool:
+    """True for auto-generated shpool placeholder IDs such as home-0bd9 or home-1."""
+    if not name:
+        return False
+    if _MIXED_HEX4_SESSION.fullmatch(name):
+        return True
+    match = _NUMERIC_OR_HEX4_SESSION.fullmatch(name)
+    if not match:
+        return False
+    prefix = match.group(1)
+    if prefix in ("home", "session"):
+        return True
+    return bool(cwd and prefix == sanitize_dir_prefix(cwd))
+
+
+def read_regular_file(path: str | Path, limit: int) -> tuple[tuple[int, int, int], str] | None:
+    """Read a regular file without following symlinks or blocking on FIFOs."""
+    try:
+        fd = os.open(os.fspath(path), os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, encoding="utf-8", errors="replace") as handle:
+            st = os.fstat(handle.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                return None
+            return (st.st_ino, st.st_mtime_ns, st.st_size), handle.read(limit)
+    except OSError:
+        return None
+
+
+def read_claude_session(path: str | Path) -> tuple[tuple[int, int, int], str | None, str | None] | None:
+    loaded = read_regular_file(path, 65536)
+    if loaded is None:
+        return None
+    stat_key, raw = loaded
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    title = clean_title(data.get("name"))
+    raw_source = data.get("nameSource")
+    source = raw_source if isinstance(raw_source, str) else None
+    return stat_key, title, source
+
+
+def claude_session_title(pid: int, home: str | Path | None = None) -> tuple[str | None, str | None]:
+    """Read Claude Code's session name and source from ~/.claude/sessions/<pid>.json."""
+    root = Path(home) if home is not None else Path.home()
+    parsed = read_claude_session(root / ".claude" / "sessions" / f"{pid}.json")
+    if parsed is None:
+        return None, None
+    return parsed[1], parsed[2]
+
+
+def read_agy_annotation(path: str | Path) -> tuple[tuple[int, int, int], str | None] | None:
+    loaded = read_regular_file(path, 16384)
+    if loaded is None:
+        return None
+    stat_key, annotation = loaded
+    match = _AGY_TITLE_RE.search(annotation)
+    if not match:
+        return stat_key, None
+    try:
+        title = clean_title(json.loads(match[1]))
+    except ValueError:
+        return None
+    return stat_key, title
+
+
+def find_agy_annotation(pid: int) -> tuple[str, str, str, tuple[int, int, int], str] | None:
+    """Find the title annotation matching an agy process's open presence lock."""
+    try:
+        with os.scandir(f"/proc/{pid}/fd") as descriptors:
+            for entry in descriptors:
+                try:
+                    lock = os.readlink(entry.path)
+                except OSError:
+                    continue
+                if not lock.startswith("/") or not lock.endswith(".lock"):
+                    continue
+                directory, filename = os.path.split(lock)
+                root, directory = os.path.split(directory)
+                session_id, suffix = os.path.splitext(filename)
+                if (directory != "presence" or suffix != ".lock"
+                        or not UUID_RE.fullmatch(session_id)
+                        or os.path.basename(root) != "antigravity-cli"):
+                    continue
+                path = os.path.join(root, "annotations", session_id + ".pbtxt")
+                parsed = read_agy_annotation(path)
+                if parsed is None:
+                    continue
+                stat_key, title = parsed
+                if title is not None:
+                    return entry.path, lock, path, stat_key, title
+    except OSError:
+        return None
+    return None
+
+
+def agy_session_title(pid: int) -> str | None:
+    found = find_agy_annotation(pid)
+    return found[4] if found is not None else None
+
+
+def _char_width(ch: str) -> int:
+    if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me", "Cf", "Cc"):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def display_width(text: str) -> int:
+    """Terminal cell width estimate using standard-library Unicode tables."""
+    return sum(_char_width(ch) for ch in text)
+
+
+def truncate_display(text: str, max_width: int, ellipsis: str = "\u2026") -> str:
+    """Truncate text to at most max_width terminal cells, appending ellipsis if cut."""
+    if display_width(text) <= max_width:
+        return text
+    if max_width <= 0:
+        return ""
+    ell_width = display_width(ellipsis)
+    if max_width <= ell_width:
+        return ellipsis if max_width == ell_width else ""
+    budget = max_width - ell_width
+    out: list[str] = []
+    used = 0
+    for ch in text:
+        width = _char_width(ch)
+        if used + width > budget:
+            break
+        out.append(ch)
+        used += width
+    return "".join(out) + ellipsis

@@ -206,6 +206,10 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(backups[0].stat().st_mode&0o777,0o700)
             self.assertEqual((backups[0]/'kitty.conf').read_text(),'# old personal configuration\n')
             self.assertEqual((config/'reload_pane_controls.py').read_bytes(),(source/'config/reload_pane_controls.py').read_bytes())
+            self.assertEqual((config/'astro_meta.py').read_bytes(),(source/'config/astro_meta.py').read_bytes())
+            doctor_out=Path(env['ASTRO_BIN_DIRECTORY'])/'astro-doctor'
+            self.assertEqual(doctor_out.read_bytes(),(source/'bin/astro-doctor').read_bytes())
+            self.assertTrue(os.access(doctor_out,os.X_OK))
 
     def test_explicit_session_replacement_keeps_a_backup(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -260,6 +264,8 @@ class InstallerTests(unittest.TestCase):
             dangling_target=Path(folder)/'missing-target'
             launcher=Path(env['ASTRO_BIN_DIRECTORY'])/'astro';launcher.parent.mkdir(parents=True)
             launcher.symlink_to(dangling_target)
+            doctor_out=Path(env['ASTRO_BIN_DIRECTORY'])/'astro-doctor';doctor_out.write_text('# old doctor\n');doctor_out.chmod(0o755)
+            meta_out=config/'astro_meta.py';meta_out.write_text('# old meta\n')
             font_out=Path(env['XDG_DATA_HOME'])/'fonts/astro-pane-controls/AstroPaneControls.ttf'
             font_out.parent.mkdir(parents=True);font_out.write_text('old-font')
             # Inject an ENOSPC-like partial write failure on the late font install step,
@@ -288,6 +294,8 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(session.read_text(),'# personal session\n')
             self.assertTrue(launcher.is_symlink())
             self.assertEqual(os.readlink(launcher),str(dangling_target))
+            self.assertEqual(doctor_out.read_text(),'# old doctor\n')
+            self.assertEqual(meta_out.read_text(),'# old meta\n')
             self.assertEqual(font_out.read_text(),'old-font')
             self.assertTrue(bashrc.is_symlink())
             self.assertEqual(actual_rc.read_text(),'# personal shell settings\n')
