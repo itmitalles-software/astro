@@ -247,3 +247,7 @@ test('layout diagram supports arrow, Home and End keyboard navigation across pan
   assert.equal(f.nodes.get('#diagram-status').textContent, '4 panes. Pane 2 selected.');
   assert.equal(keydown('Tab'), false);
 });
+
+test('source-link keeps its decorative arrow span separate from data-i18n text', () => {
+  assert.match(html, /<a class="source-link" href="https:\/\/github\.com\/itmitalles-software\/astro"><span data-i18n="sourceAction">Explore the source<\/span> <span aria-hidden="true">↗<\/span><\/a>/);
+});

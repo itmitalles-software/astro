@@ -21,7 +21,7 @@ def run(command, *, env=None, timeout=120):
 def check_whitespace():
     # Compare all tracked source with an actual empty tree, including in CI's
     # clean checkout. Let Git choose its object format instead of hardcoding SHA1.
-    empty=subprocess.check_output(['git','hash-object','-w','-t','tree','--stdin'],input=b'',cwd=ROOT).decode().strip()
+    empty=subprocess.check_output(['git','hash-object','-t','tree','--stdin'],input=b'',cwd=ROOT).decode().strip()
     result=subprocess.run(['git','diff','--check',empty],cwd=ROOT,text=True,capture_output=True,timeout=30)
     if result.returncode:
         raise ValueError(result.stdout+result.stderr)
@@ -39,8 +39,8 @@ def check_shell_sources(shellcheck):
         installer=Path(folder)/'astro-install-body.sh'
         installer.write_text('#!/bin/sh\nset -eu\n'+body+'\n')
         files=['install.sh','bin/astro','bin/astro-shell',str(installer),'config/astro.bash','config/astro_prompt.bash']
-        for file in files[:3]:run(['/bin/sh','-n',file])
-        for file in files[3:]:run(['/bin/bash','-n',file])
+        for file in files[:4]:run(['/bin/sh','-n',file])
+        for file in files[4:]:run(['/bin/bash','-n',file])
         if shellcheck:run([shellcheck,*files])
         else:print('SKIP: ShellCheck is not installed',flush=True)
 
@@ -58,12 +58,16 @@ def main():
     for directory in ('config','tools','tests'):
         for path in sorted((ROOT/directory).glob('*.py')):
             compile(path.read_bytes(),str(path),'exec',dont_inherit=True)
+    for extra in (ROOT/'bin/astro-session', ROOT/'.github/check-site.py'):
+        compile(extra.read_bytes(),str(extra),'exec',dont_inherit=True)
     shellcheck=shutil.which('shellcheck')
     if not shellcheck and args.require_shellcheck:
         parser.error('ShellCheck is required but not installed')
     check_shell_sources(shellcheck)
     env=dict(os.environ)
-    env.pop('DISPLAY',None);env.pop('WAYLAND_DISPLAY',None)
+    for key in list(env):
+        if key.startswith(('ASTRO_','SHPOOL_')) or key in ('DISPLAY','WAYLAND_DISPLAY','KITTY_WINDOW_ID','NO_COLOR','REDUCE_MOTION'):
+            env.pop(key,None)
     run([args.kitty,'+runpy',TESTS],env=env)
     node=shutil.which('node')
     site_tests=sorted((ROOT/'tests/site').glob('*.test.mjs'))

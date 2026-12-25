@@ -147,7 +147,7 @@ try {
   await evaluate('Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async text=>{globalThis.__copied=text}}})');
   await click('#copy-install');
   await until('globalThis.__copied === document.querySelector("#install-commands").textContent');
-  check('Copy handler passes the exact installation commands', await evaluate('globalThis.__copied.startsWith("git clone https://github.com/itmitalles-de/astro.git\\n") && document.querySelector("#copy-status").textContent.includes("kopiert")'));
+  check('Copy handler passes the exact installation commands', await evaluate('globalThis.__copied.startsWith("git clone https://github.com/itmitalles-software/astro.git\\n") && document.querySelector("#copy-status").textContent.includes("kopiert")'));
   await click('#language-toggle');
   check('Language changes clear transient feedback from the previous locale', await evaluate('document.querySelector("#copy-status").textContent === ""'));
   await click('#language-toggle');

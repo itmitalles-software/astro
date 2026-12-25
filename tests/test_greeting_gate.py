@@ -11,18 +11,23 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 class GreetingGateTests(unittest.TestCase):
-    def greeted(self, command_shell=False, descendant=False):
+    def greeted(self, command_shell=False, descendant=False, shpool=False):
         with tempfile.TemporaryDirectory() as folder:
             folder=Path(folder)
             marker=folder/'intro-called'
             python=folder/'python3'
             python.write_text('#!/bin/sh\nprintf called > "$TEST_CALLED"\n');python.chmod(0o755)
             rc=folder/'bashrc';rc.write_text('source "$ASTRO_TEST_SOURCE"\n')
-            env=dict(os.environ,PATH=str(folder)+os.pathsep+os.environ['PATH'],
-                     KITTY_CONFIG_DIRECTORY=str(ROOT/'config'),KITTY_WINDOW_ID='9876',
-                     ASTRO_TEST_SOURCE=str(ROOT/'config/astro.bash'),TEST_CALLED=str(marker))
-            env.pop('ASTRO_GREETED_WINDOW',None)
-            if descendant: env['ASTRO_GREETED_WINDOW']='9876'
+            env={k:v for k,v in os.environ.items() if not k.startswith(('SHPOOL_','ASTRO_')) and k not in ('NO_COLOR','REDUCE_MOTION','KITTY_WINDOW_ID')}
+            env.update(PATH=str(folder)+os.pathsep+os.environ['PATH'],
+                       KITTY_CONFIG_DIRECTORY=str(ROOT/'config'),TERM='xterm-kitty',
+                       ASTRO_TEST_SOURCE=str(ROOT/'config/astro.bash'),TEST_CALLED=str(marker))
+            if shpool:
+                env['SHPOOL_SESSION_NAME']='home-1a2b'
+                if descendant: env['ASTRO_GREETED_WINDOW']='shpool:home-1a2b'
+            else:
+                env['KITTY_WINDOW_ID']='9876'
+                if descendant: env['ASTRO_GREETED_WINDOW']='9876'
             args=['/bin/bash','--noprofile','--rcfile',str(rc),'-i']
             if command_shell: args.extend(['-c','printf AGENT_READY'])
             master,slave=pty.openpty()
@@ -34,6 +39,10 @@ class GreetingGateTests(unittest.TestCase):
             finally:
                 if process.poll() is None: process.kill();process.wait()
                 os.close(master);os.close(slave)
+
+    def test_shpool_session_greets_once_and_skips_descendants(self):
+        self.assertTrue(self.greeted(shpool=True))
+        self.assertFalse(self.greeted(shpool=True, descendant=True))
 
     def test_agent_command_shell_does_not_invoke_waiting_greeting(self):
         self.assertFalse(self.greeted(command_shell=True))

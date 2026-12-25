@@ -95,6 +95,43 @@ class ClipboardTests(unittest.TestCase):
             self.assertIn('screenshot-051.png', remaining)
             self.assertTrue(unrelated.exists())
 
+    def test_wayland_missing_wl_paste_falls_back_to_xclip_on_xwayland(self):
+        spec = importlib.util.spec_from_file_location('astro_clipboard_xwayland', ROOT / 'config/astro_clipboard.py')
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        png = b'\x89PNG\r\n\x1a\n' + b'xwayland png'
+        calls = []
+
+        def fake_read(args, limit, timeout):
+            calls.append(args)
+            if args[0] == 'wl-paste':
+                raise FileNotFoundError('wl-paste missing')
+            return b'image/png\n' if 'TARGETS' in args else png
+
+        with tempfile.TemporaryDirectory() as cache, \
+                patch.dict(os.environ, XDG_CACHE_HOME=cache, WAYLAND_DISPLAY='wayland-0', DISPLAY=':0'), \
+                patch.object(module, 'read_bounded', side_effect=fake_read):
+            saved = Path(module.clipboard_image())
+            self.assertEqual(saved.read_bytes(), png)
+        self.assertEqual(calls[0][0], 'wl-paste')
+        self.assertEqual(calls[1][0], 'xclip')
+        self.assertEqual(calls[2][0], 'xclip')
+
+    def test_ssh_upload_handle_result_reports_error_instead_of_text_fallback(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        spec = importlib.util.spec_from_file_location('astro_clipboard_ssh_err', ROOT / 'config/astro_clipboard.py')
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        window = Mock(child=SimpleNamespace(foreground_processes=[]))
+        boss = SimpleNamespace(window_id_map={42: window}, show_error=Mock())
+        with patch('kitty.clipboard.get_clipboard_string', return_value='secret text'):
+            module.handle_result(['astro_clipboard.py', 'ssh-upload'], '', 42, boss)
+        boss.show_error.assert_called_once()
+        window.paste_with_actions.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

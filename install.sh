@@ -70,13 +70,13 @@ if [ "$mode" = restore ]; then
     restore_entry "$font_dir/AstroPaneControls.ttf" fonts/AstroPaneControls.ttf
     python3 "$here/tools/install_bash_hook.py" --restore "$bashrc" "$restore_dir/bashrc"
     if command -v update-desktop-database >/dev/null 2>&1; then
-        update-desktop-database "$data_dir/applications"
+        update-desktop-database "$data_dir/applications" || echo "Warning: update-desktop-database failed." >&2
     fi
     if command -v gtk-update-icon-cache >/dev/null 2>&1; then
         gtk-update-icon-cache -f -t "$data_dir/icons/hicolor" >/dev/null 2>&1 || :
     fi
     if command -v fc-cache >/dev/null 2>&1; then
-        fc-cache -f "$font_dir"
+        fc-cache -f "$font_dir" || echo "Warning: fc-cache failed." >&2
     fi
     printf 'Restored backed-up files from: %s\n' "$restore_dir"
     exit 0
@@ -130,11 +130,14 @@ fi
 mkdir -p "$config_dir/sessions" "$font_dir"
 backup="$config_dir/astro-backup-$(date +%Y%m%d-%H%M%S)-$$"
 mkdir -m 700 "$backup"
+shell_quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
 report_failure() {
     status=$?
     if [ "$status" -ne 0 ] && [ -d "$backup" ]; then
         printf 'Installation stopped; backup directory: %s\n' "$backup" >&2
-        printf 'Restore backed-up files with: %s/install.sh --restore %s\n' "$here" "$backup" >&2
+        printf 'Restore backed-up files with: %s --restore %s\n' "$(shell_quote "$here/install.sh")" "$(shell_quote "$backup")" >&2
     fi
     trap - EXIT
     exit "$status"
@@ -175,15 +178,15 @@ for size in 32 64 128 256 512; do
     install_asset "$here/assets/astro-$size.png" "$data_dir/icons/hicolor/${size}x${size}/apps/astro.png" "icons/astro-$size.png" 644
 done
 python3 "$here/tools/install_bash_hook.py" "$bashrc" "$backup/bashrc"
+install_asset "$here/fonts/AstroPaneControls.ttf" "$font_dir/AstroPaneControls.ttf" fonts/AstroPaneControls.ttf 644
 if command -v update-desktop-database >/dev/null 2>&1; then
-    update-desktop-database "$data_dir/applications"
+    update-desktop-database "$data_dir/applications" || echo "Warning: update-desktop-database failed." >&2
 fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t "$data_dir/icons/hicolor" >/dev/null 2>&1 || :
 fi
-install_asset "$here/fonts/AstroPaneControls.ttf" "$font_dir/AstroPaneControls.ttf" fonts/AstroPaneControls.ttf 644
 if command -v fc-cache >/dev/null 2>&1; then
-    fc-cache -f "$font_dir"
+    fc-cache -f "$font_dir" || echo "Warning: fc-cache failed." >&2
 fi
 
 echo "Installation backup directory: $backup"

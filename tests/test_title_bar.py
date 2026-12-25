@@ -132,6 +132,103 @@ class SplitControlsTests(unittest.TestCase):
         report.assert_called_once()
         boss.show_error.assert_called_once_with('Astro pane controls','equalize failed')
 
+    def test_markers_are_counted_before_folding_buttons(self):
+        tab = SimpleNamespace(current_layout=SimpleNamespace(name='splits'))
+        title_bar = SimpleNamespace(screen=SimpleNamespace(columns=40),
+                                    geometry=SimpleNamespace(left=0, right=320), cell_width=8)
+        window = SimpleNamespace(id=1, tabref=lambda: tab, _title_bar_screen=title_bar, user_vars={})
+        state = {'groups': {}, 'expanded': set(), 'cells': {}, 'hover': None}
+        boss = SimpleNamespace(**{bar._STATE_ATTR: state}, window_id_map={1: window})
+        data = SimpleNamespace(window_id=1, title='x', needs_attention=True,
+                               has_activity_since_last_focus=False, is_active=True)
+        seen = []
+
+        def spy_cells(b, zoomed, title_width, expanded):
+            seen.append(title_width)
+            return [('close', 38, 40, '\ue904 ')]
+
+        with patch.object(bar.fdt, 'get_boss', return_value=boss), \
+                patch.object(bar, '_ensure_installed', return_value=state), \
+                patch.object(bar, '_agent_title', return_value=(None, 'abc')), \
+                patch.object(bar, '_button_cells', side_effect=spy_cells):
+            bar.draw_window_title(data)
+        self.assertEqual(seen, [5])  # '● ' (2) + 'abc' (3)
+
+    def test_foreground_pid_returns_none_on_shpool_miss_and_misses_are_per_session(self):
+        window = SimpleNamespace(id=1, child=SimpleNamespace(child_fd=5),
+                                 user_vars={'astro_session': 'home-0bd9'})
+        with patch('os.tcgetpgrp', return_value=99), \
+                patch.object(bar, '_read_proc_bytes', return_value=b'shpool\n'), \
+                patch.object(bar, '_session_foreground_pid', return_value=None):
+            self.assertIsNone(bar._foreground_pid(window, {}))
+
+        state = {}
+        call_count = {'n': 0}
+
+        def fake_scandir(path):
+            from contextlib import nullcontext
+            if path.endswith('/task'):
+                return nullcontext([SimpleNamespace(path='/proc/100/task/100')])
+            return nullcontext([])
+
+        def fake_read(path, limit=65536):
+            if path.endswith('/children'):
+                return b'202\n' if call_count['n'] >= 1 else b''
+            if path.endswith('/environ'):
+                return b'SHPOOL_SESSION_NAME=sibling-1\0'
+            if path.endswith('/stat'):
+                return b'202 (bash) S ' + b'0 ' * 19 + b'999'
+            return None
+
+        with patch.object(bar, '_find_shpool_daemon_pids', return_value=[100]), \
+                patch('os.scandir', side_effect=fake_scandir), \
+                patch.object(bar, '_read_proc_bytes', side_effect=fake_read):
+            self.assertIsNone(bar._local_shpool_shell_pid('missing-1', state))
+            call_count['n'] = 1
+            self.assertEqual(bar._local_shpool_shell_pid('sibling-1', state), 202)
+
+    def test_x11_pointer_query_closes_and_raises_on_connection_error(self):
+        from unittest.mock import Mock
+        pointer = object.__new__(bar._X11Pointer)
+        pointer._connection = object()
+        pointer._lib = SimpleNamespace(xcb_connection_has_error=Mock(return_value=1))
+        pointer.close = Mock()
+        with self.assertRaisesRegex(RuntimeError, 'connection lost'):
+            pointer.query(123)
+        pointer.close.assert_called_once_with()
+
+    def test_copy_command_handles_output_empty_output_history_and_missing_cmd(self):
+        from unittest.mock import Mock
+        from kitty.window import CommandOutput
+        window = SimpleNamespace(last_cmd_cmdline='', as_text=Mock(), cmd_output=Mock())
+        with self.assertRaises(RuntimeError):
+            bar._copy_command(window)
+
+        window.last_cmd_cmdline = 'ls'
+        window.as_text.return_value = '\x1b]133;A\x07$ ls\n\x1b]133;C\x07file\n\x1b]133;A\x07'
+        window.cmd_output.return_value = 'file\n'
+        with patch('kitty.clipboard.set_clipboard_string') as set_clip:
+            bar._copy_command(window)
+        window.cmd_output.assert_called_once_with(CommandOutput.last_run, as_ansi=False, add_wrap_markers=False)
+        set_clip.assert_called_once_with('ls\nfile\n')
+
+        window.last_cmd_cmdline = 'true'
+        window.cmd_output.reset_mock()
+        window.as_text.return_value = '\x1b]133;A\x07$ true\n\x1b]133;A\x07'
+        with patch('kitty.clipboard.set_clipboard_string') as set_clip:
+            bar._copy_command(window)
+        window.cmd_output.assert_not_called()
+        set_clip.assert_called_once_with('true\n')
+
+        window.as_text.reset_mock()
+        window.last_cmd_cmdline = 'big'
+        window.as_text.side_effect = ['only one\x1b]133;A\x07', '\x1b]133;C\x07out\n\x1b]133;A\x07']
+        window.cmd_output.return_value = 'out\n'
+        with patch('kitty.clipboard.set_clipboard_string') as set_clip:
+            bar._copy_command(window)
+        self.assertEqual(window.as_text.call_args_list[1].kwargs, {'as_ansi': True, 'add_history': True})
+        set_clip.assert_called_once_with('big\nout\n')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import types
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -49,9 +49,86 @@ class SshCommandTests(unittest.TestCase):
         command = module.ssh_upload_command(['/usr/bin/ssh', '-o', 'RequestTTY=yes', 'host'])
         self.assertEqual(command[0], '/usr/bin/ssh')
         self.assertLess(command.index('RequestTTY=no'), command.index('RequestTTY=yes'))
-        for option in ('BatchMode=yes', 'ClearAllForwardings=yes', 'RemoteCommand=none'):
+        for option in ('BatchMode=yes', 'ClearAllForwardings=yes', 'PermitLocalCommand=no', 'RemoteCommand=none'):
             self.assertLess(command.index(option), command.index('--'))
         self.assertTrue(command[-1].startswith('sh -c '))
+
+    def test_upload_image_kills_pg_cleans_up_rejects_control_chars_and_stale_ssh(self):
+        import signal
+        module = load('astro_clipboard')
+        callbacks = []
+        removed = []
+
+        def fake_add_timer(fn, interval, repeat):
+            callbacks.append(fn)
+            return 77
+
+        def fake_remove_timer(tid):
+            removed.append(tid)
+
+        # 1. Timeout kills process group and removes timer + local file.
+        with tempfile.TemporaryDirectory() as tmp:
+            img = Path(tmp) / 'shot.png'
+            img.write_bytes(b'\x89PNG')
+            proc = MagicMock(pid=54321)
+            proc.poll.return_value = None
+            proc.wait.return_value = -signal.SIGKILL
+            boss = MagicMock(window_id_map={})
+            with patch('kitty.fast_data_types.add_timer', side_effect=fake_add_timer), \
+                    patch('kitty.fast_data_types.remove_timer', side_effect=fake_remove_timer), \
+                    patch.object(module.subprocess, 'Popen', return_value=proc), \
+                    patch.object(module.os, 'killpg') as killpg, \
+                    patch.object(module, 'UPLOAD_TIMEOUT_SECONDS', -1):
+                module.upload_image(boss, 1, str(img), ['ssh', 'host'])
+                callbacks.pop()(77)
+            killpg.assert_called_once_with(54321, signal.SIGKILL)
+            self.assertEqual(removed, [77])
+            self.assertFalse(img.exists())
+            boss.show_error.assert_called_once()
+
+        # 2. Control characters in remote path are rejected.
+        self.assertFalse(module._is_safe_remote_path('/tmp/a\x1b[31mb.png'))
+        self.assertFalse(module._is_safe_remote_path('/tmp/a\nb.png'))
+        self.assertTrue(module._is_safe_remote_path('/home/u/.cache/astro/clipboard/screenshot-abc.png'))
+
+        # 3. Finished upload refuses to paste if SSH exited or changed.
+        with tempfile.TemporaryDirectory() as tmp:
+            img = Path(tmp) / 'shot.png'
+            img.write_bytes(b'\x89PNG')
+            removed.clear()
+
+            def fake_popen(cmd, stdin, stdout, stderr, start_new_session):
+                stdout.write(b'/home/u/.cache/astro/clipboard/screenshot-1.png\n')
+                stdout.flush()
+                p = MagicMock(pid=111)
+                p.poll.return_value = 0
+                return p
+
+            window = pane('bash')
+            boss = MagicMock(window_id_map={1: window})
+            with patch('kitty.fast_data_types.add_timer', side_effect=fake_add_timer), \
+                    patch('kitty.fast_data_types.remove_timer', side_effect=fake_remove_timer), \
+                    patch.object(module.subprocess, 'Popen', side_effect=fake_popen):
+                module.upload_image(boss, 1, str(img), ['ssh', 'host'], ssh_cmdline=['ssh', 'host'])
+                callbacks.pop()(77)
+            self.assertEqual(removed, [77])
+            self.assertFalse(img.exists())
+            window.paste_with_actions.assert_not_called()
+            boss.show_error.assert_called_once()
+
+    def test_report_upload_failure_honors_pane_controls_lang(self):
+        module = load('astro_clipboard')
+        with tempfile.TemporaryDirectory() as cfg:
+            Path(cfg, 'pane_controls_lang').write_text('en\n')
+            boss = MagicMock()
+            with patch('kitty.constants.config_dir', cfg), patch.dict(os.environ, LC_ALL='de_DE.UTF-8'):
+                module.report_upload_failure(boss, 'boom')
+            boss.show_error.assert_called_once_with('Image not pasted', 'Upload over SSH failed: boom')
+            Path(cfg, 'pane_controls_lang').write_text('de\n')
+            boss.reset_mock()
+            with patch('kitty.constants.config_dir', cfg), patch.dict(os.environ, LC_ALL='en_US.UTF-8'):
+                module.report_upload_failure(boss, 'boom')
+            boss.show_error.assert_called_once_with('Bild nicht eingefügt', 'Upload über SSH fehlgeschlagen: boom')
 
 
 class RemoteSaveTests(unittest.TestCase):
@@ -62,8 +139,11 @@ class RemoteSaveTests(unittest.TestCase):
 
     def test_image_is_stored_privately_and_reported(self):
         with tempfile.TemporaryDirectory() as home:
+            cache = Path(home) / '.cache/astro/clipboard'
+            cache.mkdir(parents=True)
+            cache.chmod(0o755)
             path = Path(self.save(home, b'\x89PNG data'))
-            self.assertEqual(path.parent, Path(home) / '.cache/astro/clipboard')
+            self.assertEqual(path.parent, cache)
             self.assertEqual(path.suffix, '.png')
             self.assertEqual(path.read_bytes(), b'\x89PNG data')
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
@@ -118,7 +198,7 @@ class GestureTests(unittest.TestCase):
         remote.send_key.reset_mock()
         self.press(remote, 'ctrl+v')
         remote.send_key.assert_not_called()
-        self.boss.run_kitten_with_metadata.assert_called_once_with('astro_clipboard.py', window=remote)
+        self.boss.run_kitten_with_metadata.assert_called_once_with('astro_clipboard.py', args=('ssh-upload',), window=remote)
 
     def test_ctrl_shift_v_stays_native_unless_uploading(self):
         self.press(pane('ssh', 'base'), 'ctrl+shift+v')

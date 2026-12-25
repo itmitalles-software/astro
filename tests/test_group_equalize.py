@@ -309,6 +309,14 @@ class GroupEqualizeTests(unittest.TestCase):
         self.assertEqual(self.geometry(workspace), geometry)
         workspace.tab.relayout.assert_not_called()
 
+    def test_missing_geometry_or_node_rejects_cleanly(self):
+        workspace = self.workspace(pair(True, 1, 2, .5), {1, 2})
+        workspace.groups[1].geometry = None
+        self.check_rejected(workspace, True)
+        workspace2 = self.workspace(pair(True, 1, 2, .5), {1, 2})
+        workspace2.root.two = 99
+        self.check_rejected(workspace2, True)
+
     def test_shared_extent_matches_exhaustive_small_native_layouts(self):
         # This tree has only one split on the selected axis. Enumerating every
         # native pixel boundary is an independent oracle for its feasible sizes.

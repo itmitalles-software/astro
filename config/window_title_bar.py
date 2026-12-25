@@ -37,7 +37,8 @@ _AGENT_CACHE_SECONDS = 2.0
 _SESSION_CLIENTS = ("shpool", "ssh", "astro-shell")
 # Marks the session name in the title: the shell keeps running when the pane closes.
 _SESSION_GLYPH = "\u21bb"
-_GENERATED_SESSION = re.compile(r".+-(?:[0-9a-f]{4}|[0-9]+)$")
+_MIXED_HEX4_SESSION = re.compile(r"^[A-Za-z0-9_.-]+-(?=.*[0-9])(?=.*[a-f])[0-9a-f]{4}$")
+_NUMERIC_OR_HEX4_SESSION = re.compile(r"^([A-Za-z0-9_.-]+)-(?:[0-9a-f]{4}|[1-9][0-9]?)$")
 _UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 _LEADING_SYMBOLS = re.compile(r"^[^\w~/.]+")
 _ATTENTION_COLOR = "251;73;52"
@@ -182,9 +183,26 @@ def _color_sgr(color: str | None, bold: bool = False) -> str:
 _UNSET = object()
 
 
-def _is_generated_session(session: str) -> bool:
+def _sanitize_dir_prefix(cwd: str) -> str:
+    import os
+
+    name = os.path.basename(cwd.rstrip("/"))
+    return re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-.")[:24]
+
+
+def _is_generated_session(session: str, cwd: str | None = None) -> bool:
     """True for auto-generated shpool placeholder IDs such as home-0bd9 or home-1."""
-    return bool(session and _GENERATED_SESSION.fullmatch(session))
+    if not session:
+        return False
+    if _MIXED_HEX4_SESSION.fullmatch(session):
+        return True
+    match = _NUMERIC_OR_HEX4_SESSION.fullmatch(session)
+    if not match:
+        return False
+    prefix = match.group(1)
+    if prefix in ("home", "session"):
+        return True
+    return bool(cwd and prefix == _sanitize_dir_prefix(cwd))
 
 
 def _read_proc_bytes(path: str, limit: int = 65536) -> bytes | None:
@@ -283,12 +301,13 @@ def _local_shpool_shell_pid(session: str, state: dict[str, Any] | None = None) -
         fields = _proc_stat_fields(spid)
         if fields is not None and len(fields) > 19 and fields[19] == starttime:
             return spid
+    misses = cache.setdefault("_shpool_misses", {})
     now = time.monotonic()
-    if now - cache.get("_shpool_scan_at", -10.0) < 1.0:
+    if now - misses.get(session, -10.0) < 1.0:
         return None
-    cache["_shpool_scan_at"] = now
     daemon_pids = _find_shpool_daemon_pids(cache)
     if not daemon_pids:
+        misses[session] = now
         return None
     new_shells: dict[str, tuple[int, str]] = {}
     for dpid in daemon_pids:
@@ -320,7 +339,13 @@ def _local_shpool_shell_pid(session: str, state: dict[str, Any] | None = None) -
                 new_shells[sname] = (spid, fields[19])
     cache["_shpool_shells"] = new_shells
     hit = new_shells.get(session)
-    return hit[0] if hit is not None else None
+    if hit is not None:
+        misses.pop(session, None)
+        return hit[0]
+    if len(misses) > 64:
+        misses.clear()
+    misses[session] = now
+    return None
 
 
 def _session_foreground_pid(session: str, state: dict[str, Any] | None = None) -> int | None:
@@ -350,8 +375,7 @@ def _foreground_pid(window: Any, state: dict[str, Any] | None = None) -> int | N
     raw_comm = _read_proc_bytes(f"/proc/{pgrp}/comm", 256)
     comm = raw_comm.decode("utf-8", errors="replace").strip() if raw_comm is not None else ""
     if comm in ("shpool", "astro-shell"):
-        fg_pid = _session_foreground_pid(session, state)
-        return fg_pid if fg_pid is not None else pgrp
+        return _session_foreground_pid(session, state)
     if comm == "ssh":
         return None
     return pgrp
@@ -573,8 +597,8 @@ def _scan_agents(boss: Any, state: dict[str, Any]) -> set[int]:
                     # The session name arrives as a user variable after the first draw.
                     del cache[window.id]
                     changed.add(window.id)
-                elif agent in ("agy", "claude"):
-                    # /rename changes the annotation or session file, not the terminal title.
+                elif agent in ("agy", "claude", "codex"):
+                    # /rename or cwd changes do not always update the terminal title.
                     del cache[window.id]
                     if _agent_title(window, cached[1], state, _detected=agent)[1] != cached[3]:
                         changed.add(window.id)
@@ -670,7 +694,7 @@ def draw_window_title(data: Any) -> str:
             segments.append((f"\u25cf{group} ", _group_sgr(group)))
         session = state.setdefault("sessions", {})[window.id] = _session_name(window)
         if session:
-            if _is_generated_session(session) or (title and session.lower() == title.lower()):
+            if _is_generated_session(session, getattr(window, "cwd_of_child", None)) or (title and session.lower() == title.lower()):
                 segments.append((_SESSION_GLYPH + (" " if (agent is not None or title) else ""), "\x1b[22;2;39m"))
             else:
                 segments.append((f"{_SESSION_GLYPH} {session}", "\x1b[22;2;39m"))
@@ -683,9 +707,9 @@ def draw_window_title(data: Any) -> str:
             segments.append((" \u00b7 ", "\x1b[2m"))
         if title:
             segments.append((title, "\x1b[22;39m"))
+        segments = markers + segments
         cells = _button_cells(bar, is_zoomed, sum(fdt.wcswidth(text) for text, _ in segments),
                               window.id in state["expanded"])
-        segments = markers + segments
         state["cells"][window.id] = cells
         if not cells:
             return _styled(segments, _available_columns(bar))[0]
@@ -834,6 +858,9 @@ class _X11Pointer:
     def query(self, xid: int) -> tuple[int, int] | None:
         if not xid or not self._connection:
             return None
+        if self._lib.xcb_connection_has_error(self._connection):
+            self.close()
+            raise RuntimeError("X11 pointer connection lost")
         c = self._ctypes
         error = c.c_void_p()
         cookie = self._lib.xcb_query_pointer(self._connection, xid)
@@ -1051,6 +1078,8 @@ def _equalize_group(boss: Any, window: Any, horizontal: bool) -> None:
     # lgd is shared by all OS windows, which can have different font grids.
     tab.current_layout._set_dimensions(tab.windows)
     cell = lgd.cell_width if horizontal else lgd.cell_height
+    if cell <= 0 or any(group.geometry is None for group in panes.values()):
+        raise RuntimeError(_message("equalize_unavailable"))
     sides = ("left", "right") if horizontal else ("top", "bottom")
     border_mult = 0 if lgd.draw_minimal_borders else 1
     decorations = {wid: sum(group.decoration(side, border_mult=border_mult) for side in sides)
@@ -1073,6 +1102,8 @@ def _equalize_group(boss: Any, window: Any, horizontal: bool) -> None:
         if node is None:
             return 0, 0
         if not isinstance(node, Pair):
+            if node not in current_cells or node not in decorations:
+                return None
             count = cells if node in members else current_cells[node]
             if count < 1:
                 return None

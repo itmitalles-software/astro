@@ -53,7 +53,7 @@ class CheckRunnerTests(unittest.TestCase):
     def test_executed_installer_body_is_syntax_checked_not_only_its_wrapper(self):
         with tempfile.TemporaryDirectory() as folder:
             root=self.repository(folder,'clean fixture\n')
-            for name in ('install.sh','bin/astro','bin/astro-shell','config/astro.bash','config/astro_prompt.bash'):
+            for name in ('install.sh','bin/astro','bin/astro-shell','bin/astro-session','.github/check-site.py','config/astro.bash','config/astro_prompt.bash'):
                 target=root/name
                 target.parent.mkdir(parents=True,exist_ok=True)
                 shutil.copy2(PATH.parents[1]/name,target)
@@ -68,6 +68,25 @@ class CheckRunnerTests(unittest.TestCase):
                 with patch.object(check,'run',side_effect=captured_run),self.assertRaises(subprocess.CalledProcessError) as failure:
                     check.main()
                 self.assertIn('astro-install-body',failure.exception.cmd[-1])
+
+    def test_installer_body_is_checked_with_posix_sh_not_bash(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=self.repository(folder,'clean fixture\n')
+            for name in ('install.sh','bin/astro','bin/astro-shell','config/astro.bash','config/astro_prompt.bash'):
+                target=root/name
+                target.parent.mkdir(parents=True,exist_ok=True)
+                shutil.copy2(PATH.parents[1]/name,target)
+            script=root/'install.sh'
+            script.write_text(script.read_text().replace('\nASTRO_INSTALL_BODY\n', '\narr=(a b)\nASTRO_INSTALL_BODY\n'))
+            seen=[]
+            def record(command, *, env=None, timeout=120):
+                seen.append(command)
+                subprocess.run(command,cwd=root,env=env,timeout=timeout,check=True,capture_output=True)
+            with patch.object(check,'ROOT',root),patch.object(check,'run',side_effect=record):
+                with self.assertRaises(subprocess.CalledProcessError) as failure:
+                    check.check_shell_sources(None)
+            self.assertEqual(failure.exception.cmd[:2],['/bin/sh','-n'])
+            self.assertIn('astro-install-body',failure.exception.cmd[-1])
 
 
 if __name__=='__main__':

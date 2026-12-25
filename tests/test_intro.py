@@ -33,7 +33,8 @@ class IntroTests(unittest.TestCase):
         import shutil
         executable = shutil.which('python3')
         assert executable is not None
-        result = subprocess.run([executable, str(PATH), '--effect', '1'], capture_output=True, env=dict(os.environ, TERM='xterm-kitty'), timeout=2)
+        clean_env = {k: v for k, v in os.environ.items() if k not in ('ASTRO_ANIMATION', 'REDUCE_MOTION', 'NO_COLOR')}
+        result = subprocess.run([executable, str(PATH), '--effect', '1'], capture_output=True, env=dict(clean_env, TERM='xterm-kitty'), timeout=2)
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout, b'')
         self.assertEqual(result.stderr, b'')
@@ -55,7 +56,8 @@ class IntroTests(unittest.TestCase):
         import shutil
         executable = shutil.which('python3')
         assert executable is not None
-        process = subprocess.Popen([executable, '-c', script], stdin=slave, stdout=slave, stderr=slave, env=dict(os.environ, TERM='xterm-kitty'))
+        clean_env = {k: v for k, v in os.environ.items() if k not in ('ASTRO_ANIMATION', 'REDUCE_MOTION', 'NO_COLOR')}
+        process = subprocess.Popen([executable, '-c', script], stdin=slave, stdout=slave, stderr=slave, env=dict(clean_env, TERM='xterm-kitty'))
         output = b''
         sent = False
         start = time.monotonic()
@@ -98,7 +100,8 @@ class IntroTests(unittest.TestCase):
         executable = shutil.which('python3')
         script = f"import runpy,os; m=runpy.run_path({str(PATH)!r}); m['play'](0); os.write(1,b'FIRST-COMMAND:'+os.read(0,100))"
         assert executable is not None
-        process = subprocess.Popen([executable, '-c', script], stdin=slave, stdout=slave, stderr=slave, env=dict(os.environ, TERM='xterm-kitty'))
+        clean_env = {k: v for k, v in os.environ.items() if k not in ('ASTRO_ANIMATION', 'REDUCE_MOTION', 'NO_COLOR')}
+        process = subprocess.Popen([executable, '-c', script], stdin=slave, stdout=slave, stderr=slave, env=dict(clean_env, TERM='xterm-kitty'))
         output = b''
         try:
             deadline = time.monotonic()+2
@@ -186,6 +189,39 @@ class IntroTests(unittest.TestCase):
             self.assertTrue(cache.exists())
             cache.write_text('corrupt state')
             self.assertIn(intro.choose_effect(), range(10))
+
+    def test_play_restores_signal_handlers_even_if_termios_fails_on_exit(self):
+        import signal
+        import termios
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location('astro_intro_sig', PATH)
+        assert spec is not None and spec.loader is not None
+        intro = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(intro)
+        prev_term = signal.getsignal(signal.SIGTERM)
+        prev_hup = signal.getsignal(signal.SIGHUP)
+        calls = {'count': 0}
+
+        def flaky_setattr(*args):
+            calls['count'] += 1
+            if calls['count'] >= 2:
+                raise termios.error('pty closed')
+
+        class FakeStream:
+            def isatty(self): return True
+            def fileno(self): return 1
+            def write(self, data): return len(data)
+            def flush(self): pass
+
+        with patch.object(intro.sys, 'stdin', FakeStream()), \
+                patch.object(intro.sys, 'stdout', FakeStream()), \
+                patch.dict(intro.os.environ, {'TERM': 'xterm-kitty'}), \
+                patch.object(intro.os, 'get_terminal_size', return_value=intro.os.terminal_size((80, 24))), \
+                patch.object(intro.termios, 'tcgetattr', return_value=[0, 0, 0, 0, 0, 0, [0] * 32]), \
+                patch.object(intro.termios, 'tcsetattr', side_effect=flaky_setattr):
+            intro.play(0, duration=0.0)
+        self.assertEqual(signal.getsignal(signal.SIGTERM), prev_term)
+        self.assertEqual(signal.getsignal(signal.SIGHUP), prev_hup)
 
 
 if __name__ == '__main__':

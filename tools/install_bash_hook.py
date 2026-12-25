@@ -254,6 +254,9 @@ def restore_hook(bashrc: Path, backup: Path) -> None:
 
 if __name__ == '__main__':
     if sys.argv[1:2] == ['--preflight']:
+        if len(sys.argv) < 3:
+            print('Error: --preflight requires a source path. Nothing installed.', file=sys.stderr)
+            raise SystemExit(1)
         try:
             source = Path(sys.argv[2]).resolve()
             for output in sys.argv[3:]:
@@ -263,6 +266,9 @@ if __name__ == '__main__':
             raise SystemExit(1) from error
         raise SystemExit(0)
     if sys.argv[1:2] == ['--run-installer']:
+        if len(sys.argv) < 3:
+            print('Error: --run-installer requires a source path. Nothing installed.', file=sys.stderr)
+            raise SystemExit(1)
         try:
             run_installer(Path(sys.argv[2]), tuple(sys.argv[3:]))
         except (OSError, ValueError) as error:

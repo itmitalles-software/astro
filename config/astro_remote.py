@@ -24,7 +24,7 @@ def clipboard_has_image(boss) -> bool:
 def paste_image_over_ssh(boss, window) -> bool:
     if not (in_ssh_client(window) and clipboard_has_image(boss)):
         return False
-    boss.run_kitten_with_metadata('astro_clipboard.py', window=window)
+    boss.run_kitten_with_metadata('astro_clipboard.py', args=('ssh-upload',), window=window)
     return True
 
 

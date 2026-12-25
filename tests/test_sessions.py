@@ -64,14 +64,16 @@ class SessionProgramTests(unittest.TestCase):
     def test_attach_takes_over_and_reports_the_running_agent(self):
         listed = [{'name': 'web-1', 'shell_pid': 42}]
         with patch.object(session, 'sessions', return_value=listed), \
-                patch.object(session, 'foreground', return_value=('claude', '~')), \
+                patch.object(session, 'foreground_info', return_value=(4242, 'claude', 'claude', '~')) as fg_info, \
+                patch.object(session, 'claude_session_title', return_value=None), \
                 patch.object(session, 'shpool', return_value='/bin/shpool'), \
                 patch.object(session, 'set_user_var') as user_var, \
                 patch.object(session.os, 'execv') as execv:
             session.command_attach('web-1')
+        fg_info.assert_called_once_with(42)
         user_var.assert_any_call('astro_session', 'web-1')
         user_var.assert_any_call('astro_agent', 'claude')
-        execv.assert_called_once_with('/bin/shpool', ['/bin/shpool', 'attach', '--force', 'web-1'])
+        execv.assert_called_once_with('/bin/shpool', ['/bin/shpool', 'attach', '--force', '--', 'web-1'])
 
     def test_titles_drop_control_characters(self):
         out = io.StringIO()
@@ -179,6 +181,39 @@ class SessionProgramTests(unittest.TestCase):
         self.assertIn('home-0bd9', str(raised.exception.code))
         self.assertIn('home-1234', str(raised.exception.code))
 
+    def test_sessions_invalid_json_rows_none_timestamp_and_negative_prune_hours(self):
+        bad = subprocess.CompletedProcess(['shpool', 'list', '--json'], 0, 'not-json', '')
+        with patch.object(session, 'shpool', return_value='/bin/shpool'), \
+                patch.object(session.subprocess, 'run', return_value=bad), \
+                self.assertRaises(SystemExit) as raised:
+            session.sessions()
+        self.assertIn('shpool', str(raised.exception.code))
+        listed = [{'name': 's1', 'status': 'Attached', 'started_at_unix_ms': None, 'shell_pid': None}]
+        with patch.object(session, 'sessions', return_value=listed), \
+                patch.object(session, '_display_for_session', return_value=('a\tb\nc', 'claude', '~')):
+            rows = session.rows()
+        self.assertEqual(rows[0][0], 's1')
+        out = io.StringIO()
+        with patch.object(session, 'rows', return_value=[('s1', 'attached', 'claude', '~', '01.01. 01:00', 'a\tb\nc')]), \
+                patch.object(session.sys, 'stdout', out):
+            session.command_list(tsv=True)
+        self.assertEqual(len(out.getvalue().strip().split('\t')), 6)
+        with patch.object(session.sys, 'argv', ['astro-session', 'prune', '--hours', '-1']), \
+                self.assertRaises(SystemExit) as raised:
+            session.main()
+        self.assertEqual(raised.exception.code, 2)
+
+    def test_is_generated_name_keeps_custom_names_and_hides_placeholders(self):
+        for generated, cwd in [('home-0bd9', None), ('home-2107', None), ('home-1', None),
+                               ('astro-12ab', None), ('session-1', None), ('astro-1', '~/github/astro')]:
+            with self.subTest(generated=generated, cwd=cwd):
+                self.assertTrue(session.is_generated_name(generated, cwd))
+                self.assertTrue(bar._is_generated_session(generated, cwd))
+        for custom in ('vm-140', 'sprint-2', 'europolis-2026', 'my-cafe', 'app-beef', 'deploy'):
+            with self.subTest(custom=custom):
+                self.assertFalse(session.is_generated_name(custom, '~'))
+                self.assertFalse(bar._is_generated_session(custom, '~'))
+
 
 class LauncherTests(unittest.TestCase):
     def host(self, content):
@@ -202,9 +237,9 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(launcher.session_command('pick', None, '/tmp'),
                              ['/home/u/.local/bin/astro-session', 'pick'])
         self.assertEqual(launcher.session_command('new', 'base', '/home/u/x y'),
-                         ['ssh', '-t', 'base', '"$HOME"/.local/bin/astro-session new --dir \'/home/u/x y\''])
+                         ['ssh', '-t', '--', 'base', '"$HOME"/.local/bin/astro-session new --dir \'/home/u/x y\''])
         self.assertEqual(launcher.session_command('pick', 'base', None),
-                         ['ssh', '-t', 'base', '"$HOME"/.local/bin/astro-session pick'])
+                         ['ssh', '-t', '--', 'base', '"$HOME"/.local/bin/astro-session pick'])
 
     def test_kitten_opens_a_pane_next_to_the_active_one(self):
         tab = object()
@@ -214,7 +249,7 @@ class LauncherTests(unittest.TestCase):
                 patch('kitty.launch.launch') as launch:
             launcher.handle_result(['astro_sessions.py', 'new'], None, 3, boss)
         _, opts, args = launch.call_args.args
-        self.assertEqual(args, ['ssh', '-t', 'base', '"$HOME"/.local/bin/astro-session new --dir /home/u/project'])
+        self.assertEqual(args, ['ssh', '-t', '--', 'base', '"$HOME"/.local/bin/astro-session new --dir /home/u/project'])
         self.assertEqual(opts.type, 'window')
         self.assertIs(launch.call_args.kwargs['target_tab'], tab)
         launcher.handle_result(['astro_sessions.py', 'bogus'], None, 3, boss)
@@ -383,12 +418,43 @@ class SessionShellHookTests(unittest.TestCase):
                 self.assertEqual(self.run_hook('declare -F _astro_session_prompt || echo none', **extra), 'none\n')
 
     def test_an_existing_debug_trap_is_left_alone(self):
-        env = dict(os.environ, TERM='xterm-kitty', SHPOOL_SESSION_NAME='web-1')
+        env = {k: v for k, v in os.environ.items() if not k.startswith('ASTRO_') and k != 'KITTY_WINDOW_ID'}
+        env.update(TERM='xterm-kitty', SHPOOL_SESSION_NAME='web-1')
         result = subprocess.run(['/bin/bash', '--noprofile', '--norc', '-ic',
                                  'trap "true" DEBUG; source "$1"; eval "$PROMPT_COMMAND"; trap -p DEBUG',
                                  'astro-hook-test', str(ROOT / 'config/astro.bash')],
                                 env=env, capture_output=True, timeout=5)
         self.assertTrue(result.stdout.decode().endswith("trap -- 'true' DEBUG\n"), result.stdout)
+
+    def test_session_hook_is_idempotent_preserves_status_and_handles_wrappers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            stub = root / 'claude'
+            stub.write_text('#!/bin/sh\nexit 0\n')
+            stub.chmod(0o755)
+            rc = root / 'rc.bash'
+            rc.write_text(
+                f'source "{ROOT / "config/astro.bash"}"\n'
+                f'source "{ROOT / "config/astro.bash"}"\n'
+                'after_hook() { printf "RC=%s\\n" "$?"; }\n'
+                'PROMPT_COMMAND+=(after_hook)\n'
+                'printf "PC_LEN=%s\\n" "${#PROMPT_COMMAND[@]}"\n'
+                'claude() { :; }\n'
+            )
+            env = {k: v for k, v in os.environ.items() if not k.startswith(('ASTRO_', 'KITTY_', 'SHPOOL_'))}
+            env.update(TERM='xterm-kitty', SHPOOL_SESSION_NAME='web-1', ASTRO_SHELL_INTEGRATION='off',
+                       KITTY_CONFIG_DIRECTORY=str(ROOT / 'config'),
+                       PATH=f'{folder}{os.pathsep}{os.environ["PATH"]}')
+            result = subprocess.run(
+                ['/bin/bash', '--noprofile', '--rcfile', str(rc), '-i'],
+                input='(exit 7)\nFOO=1 claude\ncommand -v claude >/dev/null\nexec claude\n',
+                env=env, capture_output=True, text=True, timeout=5,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        encoded = base64.b64encode(b'claude').decode()
+        self.assertIn('PC_LEN=2\n', result.stdout)
+        self.assertIn('RC=7\n', result.stdout)
+        self.assertEqual(result.stdout.count(f'\x1b]1337;SetUserVar=astro_agent={encoded}\x07'), 2, repr(result.stdout))
 
 
 
@@ -439,9 +505,9 @@ class AstroShellTests(unittest.TestCase):
                                f'n=$(($(cat "{root}/count" 2>/dev/null || echo 0) + 1)); echo $n > "{root}/count"\n'
                                f'for a; do last=$a; done; echo "$last" >> "{log}"\n' + ssh_script)
                 ssh.chmod(0o755)
-            env = dict(os.environ, PATH=f'{root}/bin:{os.environ["PATH"]}', KITTY_CONFIG_DIRECTORY=str(root / 'kitty'),
+            env = {k: v for k, v in os.environ.items() if not k.startswith('ASTRO_') and k not in ('LC_ALL', 'LC_MESSAGES')}
+            env.update(PATH=f'{root}/bin:{os.environ["PATH"]}', KITTY_CONFIG_DIRECTORY=str(root / 'kitty'),
                        HOME=str(root), LANG='en_US.UTF-8')
-            env.pop('ASTRO_SESSIONS', None)
             env.update(extra or {})
             result = subprocess.run(['/bin/sh', str(ROOT / 'bin/astro-shell')], input=stdin, env=env,
                                     capture_output=True, text=True, timeout=30, cwd=folder)
@@ -463,14 +529,43 @@ class AstroShellTests(unittest.TestCase):
         self.assertRegex(calls[0], r"astro-session new --dir '.*' --name '[A-Za-z0-9_.-]+-[0-9a-f]+'$")
 
     def test_dropped_connection_reattaches_the_same_session(self):
-        # First connection lasts 6 s and drops, the second attempt fails, the third works.
-        script = 'case $n in 1) sleep 6; exit 255 ;; 2) exit 255 ;; *) exit 0 ;; esac\n'
+        # First connection lasts 8 s and drops, the second attempt fails, the third works.
+        script = 'case $n in 1) sleep 8; exit 255 ;; 2) exit 255 ;; *) exit 0 ;; esac\n'
         result, calls = self.run_shell(script)
         self.assertEqual(result.returncode, 0)
         self.assertEqual(len(calls), 3)
         name = calls[0].rsplit("--name '", 1)[1].rstrip("'")
-        self.assertEqual(calls[1:], [f'"$HOME"/.local/bin/astro-session attach \'{name}\''] * 2)
+        self.assertEqual(calls[1:], [f'"$HOME"/.local/bin/astro-session attach -- \'{name}\''] * 2)
         self.assertIn('reconnecting', result.stdout)
+
+    def test_connect_timeout_falls_back_to_plain_shell_instead_of_looping(self):
+        result, calls = self.run_shell('sleep 5; exit 255\n')
+        self.assertEqual(len(calls), 1)
+        self.assertIn('box.example unreachable', result.stdout + result.stderr)
+        self.assertIn('PLAIN-SHELL', result.stdout)
+
+    def test_non_ascii_directory_sanitizes_name_without_leading_dash(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            umlaut = root / 'Öffentlich'
+            umlaut.mkdir()
+            (root / 'kitty').mkdir()
+            (root / 'kitty/astro_session_host').write_text('box.example\n')
+            (root / 'bin').mkdir()
+            log = root / 'ssh.log'
+            ssh = root / 'bin/ssh'
+            ssh.write_text(f'#!/bin/sh\nfor a; do last=$a; done; echo "$last" >> "{log}"\nexit 0\n')
+            ssh.chmod(0o755)
+            env = {k: v for k, v in os.environ.items() if not k.startswith('ASTRO_') and k not in ('LC_ALL', 'LC_MESSAGES')}
+            env.update(PATH=f'{root}/bin:{os.environ["PATH"]}', KITTY_CONFIG_DIRECTORY=str(root / 'kitty'),
+                       HOME=str(root), LANG='en_US.UTF-8')
+            result = subprocess.run(['/bin/sh', str(ROOT / 'bin/astro-shell')], env=env,
+                                    capture_output=True, text=True, timeout=10, cwd=umlaut)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            call = log.read_text().strip()
+            name = call.rsplit("--name '", 1)[1].rstrip("'")
+            self.assertFalse(name.startswith('-'), repr(name))
+            self.assertRegex(name, r'^ffentlich-[0-9a-f]+$')
 
     def test_session_exit_status_closes_the_pane(self):
         result, calls = self.run_shell('exit 3\n')

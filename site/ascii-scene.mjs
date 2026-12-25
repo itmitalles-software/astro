@@ -188,6 +188,7 @@ export async function createAsciiScene({element,translate,initiallyPaused=false,
   const movePointer = event => {
     if (state()!=='running'||event.pointerType==='touch') return;
     const rect = field.getBoundingClientRect();
+    if (!rect.width||!rect.height) return;
     targetX = Math.max(-1,Math.min(1,(event.clientX-rect.left)/rect.width*2-1));
     targetY = Math.max(-1,Math.min(1,(event.clientY-rect.top)/rect.height*2-1));
   };

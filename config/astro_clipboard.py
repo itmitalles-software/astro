@@ -28,16 +28,16 @@ SSH_VALUE_OPTIONS = SSH_CONNECTION_OPTIONS | frozenset('DEeILOQRWw')
 SSH_CONNECTION_FLAGS = frozenset('46')
 # ssh keeps the first value of an option, so these win over the user's config.
 SSH_UPLOAD_OPTIONS = ('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'ClearAllForwardings=yes',
-                      '-o', 'RemoteCommand=none', '-o', 'RequestTTY=no')
+                      '-o', 'PermitLocalCommand=no', '-o', 'RemoteCommand=none', '-o', 'RequestTTY=no')
 # POSIX sh: same private directory and limits as the local cache, which also
 # leaves symlinks alone.
 REMOTE_SAVE_SCRIPT = (
-    'umask 077; dir="${XDG_CACHE_HOME:-$HOME/.cache}/astro/clipboard"; mkdir -p "$dir" || exit; '
+    'umask 077; dir="${XDG_CACHE_HOME:-$HOME/.cache}/astro/clipboard"; mkdir -p "$dir" || exit; chmod 700 "$dir" || exit; '
     'file=$(mktemp "$dir/screenshot-XXXXXXXXXX") || exit; '
     'if ! cat >"$file" || ! mv "$file" "$file.png"; then rm -f "$file"; exit 1; fi; '
     'saved() { find "$dir" -maxdepth 1 -type f -name "screenshot-*.png" "$@"; }; '
     f'saved -mtime +{MAX_IMAGE_AGE_SECONDS // 86400} -exec rm -f {{}} +; '
-    f'saved -exec ls -1t {{}} + | tail -n +{MAX_SAVED_IMAGES + 1} | '
+    f'saved -exec ls -1t -- {{}} + | tail -n +{MAX_SAVED_IMAGES + 1} | '
     'while IFS= read -r old; do rm -f "$old"; done; printf "%s\\n" "$file.png"'
 )
 
@@ -108,15 +108,28 @@ def read_bounded(command: list[str], limit: int, timeout: float) -> bytes:
 
 def clipboard_image() -> str:
     """Return a saved PNG path, or an empty string for native text fallback."""
+    backends = []
     if os.environ.get('WAYLAND_DISPLAY'):
-        types_cmd = ['wl-paste', '--list-types']
-        image_cmd = ['wl-paste', '--no-newline', '--type', 'image/png']
+        backends.append((['wl-paste', '--list-types'], ['wl-paste', '--no-newline', '--type', 'image/png']))
+        if os.environ.get('DISPLAY'):
+            backends.append((['xclip', '-selection', 'clipboard', '-out', '-target', 'TARGETS'],
+                             ['xclip', '-selection', 'clipboard', '-out', '-target', 'image/png']))
     else:
-        types_cmd = ['xclip', '-selection', 'clipboard', '-out', '-target', 'TARGETS']
-        image_cmd = ['xclip', '-selection', 'clipboard', '-out', '-target', 'image/png']
+        backends.append((['xclip', '-selection', 'clipboard', '-out', '-target', 'TARGETS'],
+                         ['xclip', '-selection', 'clipboard', '-out', '-target', 'image/png']))
     saved = None
     try:
-        types = read_bounded(types_cmd, 64 * 1024, 2)
+        types = None
+        image_cmd = None
+        for index, (types_cmd, candidate_image_cmd) in enumerate(backends):
+            try:
+                types = read_bounded(types_cmd, 64 * 1024, 2)
+                image_cmd = candidate_image_cmd
+                break
+            except FileNotFoundError:
+                if index + 1 == len(backends):
+                    raise
+        assert types is not None and image_cmd is not None
         if b'image/png' not in types.splitlines():
             return ''
         data = read_bounded(image_cmd, MAX_IMAGE_BYTES, 5)
@@ -183,14 +196,36 @@ def window_ssh_cmdline(window) -> list[str] | None:
     return None
 
 
+def _is_german() -> bool:
+    try:
+        from kitty.constants import config_dir
+
+        chosen = (Path(config_dir) / 'pane_controls_lang').read_text().strip().lower()
+        if chosen in ('de', 'en'):
+            return chosen == 'de'
+    except Exception:
+        pass
+    locale = os.environ.get('LC_ALL') or os.environ.get('LC_MESSAGES') or os.environ.get('LANG', '')
+    return locale.lower().startswith('de')
+
+
+def _is_safe_remote_path(remote: str) -> bool:
+    return (
+        remote.startswith('/')
+        and remote.endswith('.png')
+        and not any(ord(ch) < 32 or ord(ch) == 127 or 0x80 <= ord(ch) <= 0x9F for ch in remote)
+    )
+
+
 def report_upload_failure(boss, detail: str) -> None:
-    german = (os.environ.get('LC_ALL') or os.environ.get('LC_MESSAGES') or os.environ.get('LANG', '')).startswith('de')
+    german = _is_german()
     title = 'Bild nicht eingefügt' if german else 'Image not pasted'
     text = 'Upload über SSH fehlgeschlagen' if german else 'Upload over SSH failed'
     boss.show_error(title, f'{text}: {detail}' if detail else text)
 
 
-def upload_image(boss, window_id: int, image_path: str, command: list[str]) -> None:
+def upload_image(boss, window_id: int, image_path: str, command: list[str],
+                 ssh_cmdline: list[str] | None = None) -> None:
     """Upload without blocking kitty, then paste the remote path."""
     from kitty.fast_data_types import add_timer, remove_timer
 
@@ -210,26 +245,39 @@ def upload_image(boss, window_id: int, image_path: str, command: list[str]) -> N
 
     def poll(timer_id: int) -> None:
         status = process.poll()
-        if status is None:
-            if time.monotonic() < deadline:
-                return
-            process.kill()
-            status = process.wait()
-        remove_timer(timer_id)
-        output.seek(0)
-        errors.seek(0)
-        lines = output.read(4096).decode(errors='replace').strip().splitlines()
-        detail = errors.read(4096).decode(errors='replace').strip()
-        output.close()
-        errors.close()
-        local.unlink(missing_ok=True)
+        if status is None and time.monotonic() < deadline:
+            return
+        try:
+            if status is None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                try:
+                    status = process.wait(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    status = -signal.SIGKILL
+            output.seek(0)
+            errors.seek(0)
+            lines = output.read(4096).decode(errors='replace').strip().splitlines()
+            detail = errors.read(4096).decode(errors='replace').strip()
+        finally:
+            remove_timer(timer_id)
+            output.close()
+            errors.close()
+            local.unlink(missing_ok=True)
         remote = lines[-1] if lines else ''
-        if status != 0 or not (remote.startswith('/') and remote.endswith('.png')):
+        if status != 0 or not _is_safe_remote_path(remote):
             report_upload_failure(boss, detail.splitlines()[-1] if detail else f'exit {status}')
             return
         window = boss.window_id_map.get(window_id)
-        if window is not None:
-            window.paste_with_actions(shlex.quote(remote) + ' ')
+        if window is None:
+            return
+        if ssh_cmdline is not None and window_ssh_cmdline(window) != ssh_cmdline:
+            reason = 'SSH-Sitzung vor Upload-Ende beendet' if _is_german() else 'SSH session ended before upload finished'
+            report_upload_failure(boss, reason)
+            return
+        window.paste_with_actions(shlex.quote(remote) + ' ')
 
     add_timer(poll, UPLOAD_POLL_SECONDS, True)
 
@@ -253,7 +301,10 @@ def handle_result(args, image_path, target_window_id, boss):
             Path(image_path).unlink(missing_ok=True)
             report_upload_failure(boss, ' '.join(ssh_cmdline))
             return
-        upload_image(boss, target_window_id, image_path, command)
+        upload_image(boss, target_window_id, image_path, command, ssh_cmdline=ssh_cmdline)
+    elif args and 'ssh-upload' in args[1:]:
+        reason = 'Zwischenablage-Bild nicht verfügbar' if _is_german() else 'clipboard image unavailable'
+        report_upload_failure(boss, reason)
     else:
         # Target the clicked pane, not whichever pane is now active.
         from kitty.clipboard import get_clipboard_string

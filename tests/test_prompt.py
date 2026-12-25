@@ -12,8 +12,8 @@ class PromptTests(unittest.TestCase):
     def prompt(self, **extra):
         self.assertTrue(PROMPT.exists(), 'Astro prompt palette is missing')
         env = dict(os.environ, TERM='xterm-kitty', KITTY_WINDOW_ID='42')
-        env.pop('NO_COLOR', None)
-        env.pop('ASTRO_PROMPT', None)
+        for key in ('NO_COLOR', 'ASTRO_PROMPT', 'SHPOOL_SESSION_NAME', 'SHPOOL_SESSION_DIR'):
+            env.pop(key, None)
         env.update(extra)
         result = subprocess.run(['/bin/bash', '--noprofile', '--norc', '-ic', 'PS1=original; source "$1"; printf "%s" "$PS1"', 'astro-prompt-test', str(PROMPT)], env=env, capture_output=True, timeout=3)
         self.assertEqual(result.returncode, 0)

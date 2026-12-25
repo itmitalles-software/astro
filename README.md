@@ -249,7 +249,7 @@ kitty +runpy 'import unittest; r = unittest.TextTestRunner(verbosity=2).run(unit
   kitty upgrade.
 - Linux with kitty on X11 (`linux_display_server x11`, also under Xwayland).
   An isolated native Wayland run with headless Sway and Kitty 0.49.2 verified
-  controls, splits, reload, clipboard and dummy-agent badges; [issue #1](https://github.com/itmitalles-de/astro/issues/1)
+  controls, splits, reload, clipboard and dummy-agent badges; [issue #1](https://github.com/itmitalles-software/astro/issues/1)
   records that bounded result. This does not verify real GNOME/KDE desktops,
   decorations or a GPU/hardware matrix. Hover hints remain X11-only.
   On X11, hover hints use checked XCB queries so a stale ID cannot terminate Kitty.
@@ -259,7 +259,7 @@ kitty +runpy 'import unittest; r = unittest.TextTestRunner(verbosity=2).run(unit
 ## Install
 
 ```sh
-git clone https://github.com/itmitalles-de/astro.git
+git clone https://github.com/itmitalles-software/astro.git
 cd astro
 ./install.sh
 ```

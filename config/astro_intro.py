@@ -394,7 +394,10 @@ def play(effect: int, duration: float | None = None) -> None:
     """Loop until input; observe readability without consuming the first byte."""
     if not sys.stdin.isatty() or not sys.stdout.isatty() or os.environ.get('TERM')=='dumb':
         return
-    size=os.get_terminal_size(sys.stdout.fileno())
+    try:
+        size=os.get_terminal_size(sys.stdout.fileno())
+    except OSError:
+        return
     if size.columns<34 or size.lines<16:
         return
     old=termios.tcgetattr(sys.stdin.fileno())
@@ -433,9 +436,15 @@ def play(effect: int, duration: float | None = None) -> None:
     except (InterruptedError,KeyboardInterrupt,OSError):
         pass
     finally:
-        termios.tcsetattr(sys.stdin.fileno(),termios.TCSANOW,old)
-        sys.stdout.write('\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l')
-        sys.stdout.flush()
+        try:
+            termios.tcsetattr(sys.stdin.fileno(),termios.TCSANOW,old)
+        except (termios.error,OSError):
+            pass
+        try:
+            sys.stdout.write('\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l')
+            sys.stdout.flush()
+        except OSError:
+            pass
         for sig,handler in old_handlers.items():
             signal.signal(sig,handler)
 
@@ -514,7 +523,10 @@ def main() -> None:
         return
     if not sys.stdin.isatty() or not sys.stdout.isatty() or os.environ.get('TERM')=='dumb':
         return
-    size=os.get_terminal_size(sys.stdout.fileno())
+    try:
+        size=os.get_terminal_size(sys.stdout.fileno())
+    except OSError:
+        return
     if size.columns<34 or size.lines<16:
         return
     effect=args.effect-1 if args.effect else choose_effect()

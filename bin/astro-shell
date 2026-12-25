@@ -16,16 +16,25 @@ plain_shell() {
     exec "${SHELL:-/bin/sh}" -l
 }
 
+config=${KITTY_CONFIG_DIRECTORY:-${XDG_CONFIG_HOME:-$HOME/.config}/kitty}
+
 say() {
+    _lang=
+    if [ -r "$config/pane_controls_lang" ]; then
+        _lang=$(tr -d ' \t\r\n' < "$config/pane_controls_lang" | tr '[:upper:]' '[:lower:]')
+    fi
+    case "$_lang" in
+        de) printf '%s\n' "$1"; return ;;
+        en) printf '%s\n' "$2"; return ;;
+    esac
     case ${LC_ALL:-${LC_MESSAGES:-${LANG-}}} in
-        de*) printf '%s\n' "$1" ;;
+        [dD][eE]*) printf '%s\n' "$1" ;;
         *) printf '%s\n' "$2" ;;
     esac
 }
 
 [ "${ASTRO_SESSIONS-}" != off ] || plain_shell
 
-config=${KITTY_CONFIG_DIRECTORY:-${XDG_CONFIG_HOME:-$HOME/.config}/kitty}
 host=
 if [ -r "$config/astro_session_host" ]; then
     host=$(sed -n '/^[[:space:]]*#/d; /[^[:space:]]/{s/[[:space:]]//g;p;q;}' "$config/astro_session_host")
@@ -35,19 +44,19 @@ case "$host" in
 esac
 
 # Name the session after this directory, unique enough without asking the host.
-base=$(printf '%s' "$(basename "$PWD")" | tr -c 'A-Za-z0-9_.-' '-' | cut -c1-24)
+base=$(printf '%s' "$(basename -- "$PWD")" | tr -c 'A-Za-z0-9_.-' '-' | sed 's/-\{2,\}/-/g; s/^[.-]*//; s/[.-]*$//' | cut -c1-24 | sed 's/[.-]*$//')
 [ "$PWD" != "$HOME" ] || base=home
 suffix=$(od -An -N2 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')
 name=${base:-session}-${suffix:-$$}
 
 if [ -z "$host" ]; then
-    program=$HOME/.local/bin/astro-session
+    program=$(command -v astro-session || printf '%s' "$HOME/.local/bin/astro-session")
     shpool=$(command -v shpool || printf '%s' "$HOME/.cargo/bin/shpool")
     if ! [ -x "$program" ] || ! [ -x "$shpool" ]; then
         plain_shell
     fi
     started=$(date +%s)
-    "$program" new --dir "$PWD" --name "$name"
+    "$program" new --dir "$PWD" --name="$name"
     status=$?
     # A session that fails to start must not leave the user without a shell.
     if [ "$status" -ne 0 ] && [ $(($(date +%s) - started)) -lt 3 ]; then
@@ -65,16 +74,16 @@ connected=
 while :; do
     started=$(date +%s)
     # ServerAlive notices a dead connection within about 45 seconds.
-    ssh -t -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "$host" "$command"
+    ssh -t -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -- "$host" "$command"
     status=$?
     # ssh exits 255 only for its own failures; anything else ends the session.
     [ "$status" -eq 255 ] || exit "$status"
-    [ $(($(date +%s) - started)) -lt 5 ] || connected=1
+    [ $(($(date +%s) - started)) -lt 8 ] || connected=1
     if [ -z "$connected" ]; then
         plain_shell "$(say "$host nicht erreichbar, normale Shell auf $(hostname)." "$host unreachable, plain shell on $(hostname).")"
     fi
     # Reconnect to this pane's session; it kept running on the host.
-    command="$remote_program attach '$name'"
+    command="$remote_program attach -- '$name'"
     say "Verbindung zu $host unterbrochen, verbinde neu … (Ctrl+C: normale Shell)" \
         "Connection to $host lost, reconnecting … (Ctrl+C: plain shell)"
     trap 'plain_shell' INT

@@ -307,5 +307,34 @@ class InstallerTests(unittest.TestCase):
                 self.assertFalse((config/'.astro-install.lock').exists())
 
 
+    def test_failing_desktop_database_update_still_installs_icon_font(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source,config,_,env=self.fixture(folder)
+            (Path(folder)/'commands/update-desktop-database').write_text('#!/bin/sh\nexit 1\n')
+            (Path(folder)/'commands/update-desktop-database').chmod(0o755)
+            result=self.install(source,env)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertIn('Warning: update-desktop-database failed.',result.stderr)
+            font_out=Path(env['XDG_DATA_HOME'])/'fonts/astro-pane-controls/AstroPaneControls.ttf'
+            self.assertEqual(font_out.read_bytes(),(source/'fonts/AstroPaneControls.ttf').read_bytes())
+
+    def test_failure_restore_command_quotes_paths_with_spaces(self):
+        with tempfile.TemporaryDirectory() as folder:
+            spaced=Path(folder)/'dir with spaces'
+            spaced.mkdir()
+            source,config,_,env=self.fixture(spaced)
+            real_install=shutil.which('install');assert real_install is not None
+            wrapper=spaced/'commands/install'
+            wrapper.write_text(
+                f'#!/bin/sh\n'
+                f'case "$*" in *AstroPaneControls.ttf*) echo "install: disk full" >&2; exit 1 ;; esac\n'
+                f'exec "{real_install}" "$@"\n'
+            )
+            wrapper.chmod(0o755)
+            failed=self.install(source,env)
+            self.assertNotEqual(failed.returncode,0)
+            self.assertIn(f"'{source}/install.sh' --restore '",failed.stderr)
+
+
 if __name__=='__main__':
     unittest.main()

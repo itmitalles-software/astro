@@ -44,7 +44,7 @@ def session_command(action: str, host: str | None, directory: str | None) -> lis
     if host is None:
         return [local_program(), *arguments]
     remote = ' '.join([REMOTE_PROGRAM, *map(shlex.quote, arguments)])
-    return ['ssh', '-t', host, remote]
+    return ['ssh', '-t', '--', host, remote]
 
 
 def main(args: list[str]) -> None:

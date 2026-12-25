@@ -35,3 +35,16 @@ test('flowing glyphs reuse a bounded set of font specifications', async () => {
   for (let frame = 0; frame < 50; frame++) scene.step();
   assert.ok(scene.fonts.size <= 100, `${scene.fonts.size} distinct fonts in 50 frames churn the Canvas font cache`);
 });
+
+test('pointermove on a zero-sized rect does not produce NaN coordinates', async () => {
+  const scene = await sceneFixture();
+  const context = scene.canvas.getContext();
+  const coords = [];
+  context.fillText = (text, x, y) => { coords.push([x, y]); };
+  scene.field.getBoundingClientRect = () => ({ width: 0, height: 0, top: 0, left: 0 });
+  scene.intersect(1);
+  scene.field.emit('pointermove', { pointerType: 'mouse', clientX: 50, clientY: 50 });
+  scene.step();
+  assert.ok(coords.length > 0);
+  assert.ok(coords.every(([x, y]) => Number.isFinite(x) && Number.isFinite(y)), 'NaN leaked into canvas coordinates');
+});
