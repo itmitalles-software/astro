@@ -100,6 +100,38 @@ class DoctorTests(unittest.TestCase):
                 self.assertEqual(res['status'], 'warn')
                 self.assertIn('OOMPolicy=stop', str(res['detail']))
 
+            old_ms = int((doctor.time.time() - 8 * 3600) * 1000)
+            many_idle = json.dumps({'sessions': [
+                {'name': f's-{i}', 'status': 'Disconnected', 'last_disconnected_at_unix_ms': old_ms, 'shell_pid': os.getpid()}
+                for i in range(10)
+            ]})
+            fake_task = root / 'task0'
+            fake_task.mkdir()
+            (fake_task / 'children').write_text('')
+
+            def fake_run_idle(cmd, **kw):
+                if cmd[0].endswith('shpool'):
+                    return subprocess.CompletedProcess(cmd, 0, many_idle, '')
+                if cmd[0] == 'systemctl':
+                    return subprocess.CompletedProcess(cmd, 0, 'continue\n', '')
+                return subprocess.CompletedProcess(cmd, 0, '', '')
+
+            real_iterdir = doctor.Path.iterdir
+
+            def fake_iterdir(self):
+                if str(self).endswith('/task'):
+                    return iter([fake_task])
+                return real_iterdir(self)
+
+            with patch.object(doctor.shutil, 'which', side_effect=fake_which), \
+                    patch.object(doctor.os, 'access', return_value=True), \
+                    patch.object(doctor, '_run', side_effect=fake_run_idle), \
+                    patch.object(doctor.Path, 'iterdir', fake_iterdir):
+                res_idle = doctor._check_shpool(cfg, 'en')
+                self.assertEqual(res_idle['status'], 'warn')
+                self.assertIn('10 idle detached sessions', str(res_idle['detail']))
+                self.assertIn('astro-session prune', str(res_idle['fix']))
+
     def test_main_json_and_format_report(self):
         fake_checks = [
             {'id': 'kitty_version', 'status': 'ok', 'detail': 'kitty 0.49.2', 'fix': None},

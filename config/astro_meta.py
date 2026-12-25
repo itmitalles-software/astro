@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import tempfile
 import unicodedata
 
 # Agent CLIs by foreground process name: badge glyph, label, and optional RGB color.
@@ -19,6 +20,9 @@ AGENTS: dict[str, tuple[str, str, str | None]] = {
 SHELL_COMMS = ("bash", "sh", "zsh", "fish", "dash", "login")
 BAD_TITLE_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 UUID_RE = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+LABEL_MAX_CHARS = 48
+LABELS_MAX_BYTES = 65536
+CODEX_INDEX_MAX_BYTES = 4 * 1024 * 1024
 _MIXED_HEX4_SESSION = re.compile(r"^[A-Za-z0-9_.-]+-(?=.*[0-9])(?=.*[a-f])[0-9a-f]{4}$")
 _NUMERIC_OR_HEX4_SESSION = re.compile(r"^([A-Za-z0-9_.-]+)-(?:[0-9a-f]{4}|[1-9][0-9]?)$")
 _AGY_TITLE_RE = re.compile(r'^\s*title\s*:\s*("(?:[^"\\]|\\.)*")', re.M)
@@ -194,3 +198,181 @@ def truncate_display(text: str, max_width: int, ellipsis: str = "\u2026") -> str
         out.append(ch)
         used += width
     return "".join(out) + ellipsis
+
+
+def session_labels_path() -> Path:
+    state_home = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
+    return state_home / "astro" / "session-labels.json"
+
+
+def _clean_label(value: object) -> str | None:
+    cleaned = clean_title(value)
+    if not cleaned:
+        return None
+    return cleaned[:LABEL_MAX_CHARS].strip() or None
+
+
+def read_session_labels(path: Path | None = None) -> dict[str, str]:
+    target = path if path is not None else session_labels_path()
+    loaded = read_regular_file(target, LABELS_MAX_BYTES)
+    if loaded is None:
+        return {}
+    try:
+        data = json.loads(loaded[1])
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    result: dict[str, str] = {}
+    for key, value in data.items():
+        if isinstance(key, str) and key:
+            cleaned = _clean_label(value)
+            if cleaned:
+                result[key] = cleaned
+    return result
+
+
+def read_session_labels_cached(cache: dict, path: Path | None = None) -> dict[str, str]:
+    target = path if path is not None else session_labels_path()
+    key_path = str(target)
+    try:
+        st = os.lstat(target)
+    except OSError:
+        cache["_session_labels"] = (key_path, None, {})
+        return {}
+    if not stat.S_ISREG(st.st_mode):
+        return {}
+    stat_key = (st.st_ino, st.st_mtime_ns, st.st_size)
+    cached = cache.get("_session_labels")
+    if cached is not None and cached[0] == key_path and cached[1] == stat_key:
+        return cached[2]
+    labels = read_session_labels(target)
+    cache["_session_labels"] = (key_path, stat_key, labels)
+    return labels
+
+
+def write_session_labels(labels: dict[str, str], path: Path | None = None) -> None:
+    target = path if path is not None else session_labels_path()
+    sanitized = {
+        k: cleaned
+        for k, v in sorted(labels.items())
+        if isinstance(k, str) and k and (cleaned := _clean_label(v))
+    }
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target.parent.chmod(0o700)
+    payload = json.dumps(sanitized, ensure_ascii=False, indent=2) + "\n"
+    temporary = None
+    try:
+        fd, temporary = tempfile.mkstemp(prefix=".session-labels-", dir=target.parent)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, target)
+        temporary = None
+    finally:
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+
+
+def set_session_label(session_id: str, label: str | None, path: Path | None = None) -> str | None:
+    labels = read_session_labels(path)
+    cleaned = _clean_label(label)
+    if cleaned is None:
+        if session_id in labels:
+            del labels[session_id]
+            write_session_labels(labels, path)
+        return None
+    labels[session_id] = cleaned
+    write_session_labels(labels, path)
+    return cleaned
+
+
+def prune_session_labels(live_ids: set[str], path: Path | None = None) -> None:
+    target = path if path is not None else session_labels_path()
+    if not target.is_file():
+        return
+    labels = read_session_labels(target)
+    kept = {k: v for k, v in labels.items() if k in live_ids}
+    if kept != labels:
+        write_session_labels(kept, target)
+
+
+def read_codex_index(path: Path, cache: dict | None = None) -> dict[str, str]:
+    """Read Codex's session_index.jsonl into a lowercase UUID -> thread_name map."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return {}
+    if not stat.S_ISREG(st.st_mode):
+        return {}
+    stat_key = (st.st_ino, st.st_mtime_ns, st.st_size)
+    path_str = str(path)
+    if cache is not None:
+        cached = cache.get("_codex_index")
+        if cached is not None and cached[0] == path_str and cached[1] == stat_key:
+            return cached[2]
+    loaded = read_regular_file(path, CODEX_INDEX_MAX_BYTES)
+    if loaded is None:
+        return {}
+    mapping: dict[str, str] = {}
+    for line in loaded[1].splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(item, dict):
+            continue
+        sid = item.get("id")
+        if not isinstance(sid, str) or not UUID_RE.fullmatch(sid):
+            continue
+        title = clean_title(item.get("thread_name"))
+        if title:
+            mapping[sid.lower()] = title
+    if cache is not None:
+        cache["_codex_index"] = (path_str, stat_key, mapping)
+    return mapping
+
+
+def find_codex_session_id(pid: int) -> str | None:
+    """Find the active Codex session UUID from an open .codex/sessions/*.jsonl fd."""
+    try:
+        with os.scandir(f"/proc/{pid}/fd") as descriptors:
+            for entry in descriptors:
+                try:
+                    target = os.readlink(entry.path)
+                except OSError:
+                    continue
+                if "/.codex/sessions/" not in target or not target.endswith(".jsonl"):
+                    continue
+                match = UUID_RE.search(os.path.basename(target))
+                if match:
+                    return match.group(0).lower()
+    except OSError:
+        return None
+    return None
+
+
+def codex_session_title(
+    pid: int | None = None,
+    title_uuid: str | None = None,
+    home: str | Path | None = None,
+    cache: dict | None = None,
+) -> str | None:
+    """Resolve a Codex session's thread_name by exact UUID, never guessing from recents."""
+    sid: str | None = None
+    if title_uuid and UUID_RE.fullmatch(title_uuid):
+        sid = title_uuid.lower()
+    elif pid is not None:
+        sid = find_codex_session_id(pid)
+    if not sid:
+        return None
+    root = Path(home) if home is not None else Path.home()
+    return read_codex_index(root / ".codex" / "session_index.jsonl", cache=cache).get(sid)

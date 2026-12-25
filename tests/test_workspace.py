@@ -165,6 +165,44 @@ class WorkspacePersistenceTests(unittest.TestCase):
                     self.assertIsNone(bar._restore_workspace(boss, w))
                     notice.assert_called_once()
 
+    def test_named_multitab_workspace_and_kitty_session_export(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder)
+            cwd_a = Path(folder) / 'proj one'
+            cwd_b = Path(folder) / 'proj-b'
+            cwd_a.mkdir()
+            cwd_b.mkdir()
+            r1 = Pair(True); r1.one = 1; r1.two = 2; r1.bias = 0.85
+            r2 = Pair(False); r2.one = 3; r2.two = 4; r2.bias = 0.5
+            w1 = SimpleNamespace(id=1, cwd_of_child=str(cwd_a), user_vars={'astro_session': 'alpha'})
+            w2 = SimpleNamespace(id=2, cwd_of_child=str(cwd_b), user_vars={})
+            w3 = SimpleNamespace(id=3, cwd_of_child=str(cwd_b), user_vars={})
+            w4 = SimpleNamespace(id=4, cwd_of_child=str(cwd_a), user_vars={})
+            g1, g2 = SimpleNamespace(id=1, active_window=w1, windows=[w1]), SimpleNamespace(id=2, active_window=w2, windows=[w2])
+            g3, g4 = SimpleNamespace(id=3, active_window=w3, windows=[w3]), SimpleNamespace(id=4, active_window=w4, windows=[w4])
+            t1 = SimpleNamespace(current_layout=SimpleNamespace(name='splits', pairs_root=r1), windows=SimpleNamespace(iter_all_layoutable_groups=lambda: [g1, g2]))
+            t2 = SimpleNamespace(current_layout=SimpleNamespace(name='splits', pairs_root=r2), windows=SimpleNamespace(iter_all_layoutable_groups=lambda: [g3, g4]))
+            w1.tabref = lambda: t1
+            manager = SimpleNamespace(tabs=[t1, t2])
+            boss = SimpleNamespace(**{bar._STATE_ATTR: {'groups': {1: 1}, 'sessions': {1: 'alpha'}}}, os_window_map={1: manager}, window_id_map={1: w1})
+
+            with patch.dict(os.environ, {'XDG_CACHE_HOME': str(cache)}), patch.object(bar, '_show_notice'):
+                saved_path = bar._save_workspace(boss, w1, name='ops', all_tabs=True)
+                self.assertIsNotNone(saved_path)
+                self.assertEqual(bar._LAYOUT.list_workspaces(), ['ops'])
+                data = json.loads(saved_path.read_text())
+                self.assertEqual(data['version'], 2)
+                self.assertEqual(len(data['tabs']), 2)
+                exported = bar._LAYOUT.export_kitty_session(data)
+                self.assertIn('new_tab', exported)
+                self.assertIn('# session: alpha', exported)
+                self.assertIn("--bias=15", exported)
+                self.assertIn("--location=hsplit --bias=50", exported)
+                self.assertIn(f"--cwd='{cwd_a}'", exported)
+                out_file = bar._export_workspace(boss, w1, name='ops')
+                self.assertIsNotNone(out_file)
+                self.assertEqual(out_file.read_text(), exported)
+
 
 if __name__ == '__main__':
     unittest.main()

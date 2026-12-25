@@ -182,6 +182,27 @@ class ClipboardTests(unittest.TestCase):
             self.assertNotIn('screenshot-001.jpg', remaining)
             self.assertIn('screenshot-002.webp', remaining)
 
+    def test_single_file_uri_parsing_and_clipboard_payload(self):
+        spec = importlib.util.spec_from_file_location('astro_clipboard_uri', ROOT / 'config/astro_clipboard.py')
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as folder:
+            real = Path(folder) / 'report file.pdf'
+            real.write_bytes(b'%PDF-1.7')
+            link = Path(folder) / 'sym.pdf'
+            link.symlink_to(real)
+            self.assertEqual(module.parse_single_file_uri(f'file://{str(real).replace(" ", "%20")}\r\n'.encode()), str(real.resolve()))
+            self.assertEqual(module.parse_single_file_uri(f'file://localhost{str(real).replace(" ", "%20")}\n'.encode()), str(real.resolve()))
+            self.assertEqual(module.parse_single_file_uri(b'https://example.com/a.pdf\n'), '')
+            self.assertEqual(module.parse_single_file_uri(f'file://{real}\nfile://{real}\n'.encode()), '')
+            self.assertEqual(module.parse_single_file_uri(f'file://{link}\n'.encode()), '')
+            self.assertEqual(module.parse_single_file_uri(f'file://{folder}\n'.encode()), '')
+            with patch.dict(os.environ, WAYLAND_DISPLAY='wayland-0'), \
+                    patch.object(module, 'clipboard_image', return_value=''), \
+                    patch.object(module, 'read_bounded', side_effect=[b'text/uri-list\n', f'file://{real}\n'.encode()]):
+                self.assertEqual(module.clipboard_payload(), f'file:{real.resolve()}')
+
 
 if __name__ == '__main__':
     unittest.main()

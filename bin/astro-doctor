@@ -12,6 +12,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 
 SUPPORTED_KITTY = "0.49.2"
 CONFIG_FILES = (
@@ -19,6 +20,8 @@ CONFIG_FILES = (
     "window_title_bar.py",
     "reload_pane_controls.py",
     "astro_meta.py",
+    "astro_proc.py",
+    "astro_layout.py",
     "astro_clipboard.py",
     "astro_remote.py",
     "ssh_input.conf",
@@ -279,8 +282,31 @@ def _check_shpool(config_dir: Path, lang: str) -> dict[str, str | None]:
             issues.append(_t(lang, f"shpool list: {err}", f"shpool list: {err}"))
         else:
             try:
-                count = len(json.loads(listing.stdout).get("sessions", []))
-                notes.append(f"{count} sessions")
+                listed = json.loads(listing.stdout).get("sessions", [])
+                notes.append(f"{len(listed)} sessions")
+                now_ms = time.time() * 1000
+                idle_count = 0
+                for item in listed:
+                    if str(item.get("status", "")).lower() == "attached":
+                        continue
+                    since = item.get("last_disconnected_at_unix_ms") or item.get("started_at_unix_ms") or now_ms
+                    if now_ms - since < 6 * 3600_000:
+                        continue
+                    spid = item.get("shell_pid")
+                    if not spid:
+                        continue
+                    try:
+                        busy = any(
+                            (task / "children").read_text(encoding="utf-8", errors="replace").split()
+                            for task in Path(f"/proc/{spid}/task").iterdir()
+                        )
+                    except OSError:
+                        busy = True
+                    if not busy:
+                        idle_count += 1
+                if idle_count >= 10:
+                    issues.append(_t(lang, f"{idle_count} verwaiste Idle-Sessions (>=6h)", f"{idle_count} idle detached sessions (>=6h)"))
+                    fixes.append("astro-session prune")
             except (ValueError, TypeError, AttributeError):
                 issues.append(_t(lang, "ungültiges JSON von shpool list", "invalid JSON from shpool list"))
         if shutil.which("systemctl"):

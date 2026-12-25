@@ -93,6 +93,8 @@ class SshCommandTests(unittest.TestCase):
         self.assertTrue(module._is_safe_remote_path('/home/u/.cache/astro/clipboard/screenshot-abc.png'))
         self.assertTrue(module._is_safe_remote_path('/home/u/.cache/astro/clipboard/screenshot-abc.jpg'))
         self.assertTrue(module._is_safe_remote_path('/home/u/.cache/astro/clipboard/screenshot-abc.webp'))
+        self.assertTrue(module._is_safe_remote_path('/home/u/.cache/astro/clipboard/file-abc.pdf'))
+        self.assertFalse(module._is_safe_remote_path('/home/u/.cache/astro/clipboard/file-abc.bad!'))
 
         # 3. Finished upload refuses to paste if SSH exited or changed, and clears uploading state.
         with tempfile.TemporaryDirectory() as tmp:
@@ -132,6 +134,25 @@ class SshCommandTests(unittest.TestCase):
             with patch.object(module, '_META', None), patch('kitty.constants.config_dir', cfg), \
                     patch.dict(os.environ, LC_ALL='en_US.UTF-8'):
                 self.assertTrue(module._is_german())
+
+    def test_file_ref_upload_never_deletes_local_file(self):
+        module = load('astro_clipboard')
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'notes.log'
+            source.write_text('hello log')
+            window = pane('ssh', 'base')
+            boss = MagicMock(window_id_map={42: window})
+            with patch.object(module, 'upload_image') as upload:
+                module.handle_result(['astro_clipboard.py', 'ssh-upload'], f'file:{source}', 42, boss)
+            self.assertTrue(source.exists())
+            self.assertFalse(upload.call_args.kwargs['unlink_local'])
+            self.assertIn('file-', upload.call_args.args[3][-1])
+
+            local_window = pane('bash')
+            boss.window_id_map = {42: local_window}
+            module.handle_result([], f'file:{source}', 42, boss)
+            local_window.paste_with_actions.assert_called_once()
+            self.assertTrue(source.exists())
 
     def test_report_upload_failure_honors_pane_controls_lang(self):
         module = load('astro_clipboard')
@@ -233,6 +254,15 @@ class GestureTests(unittest.TestCase):
         for mime, expected in (('image/png', True), ('image/jpeg', True), ('image/webp', True), ('text/plain', False)):
             self.boss.clipboard.get_available_mime_types_for_paste.return_value = [mime]
             self.assertEqual(self.module.clipboard_has_image(self.boss), expected)
+
+    def test_clipboard_has_local_file_only_for_single_file_uri(self):
+        self.boss.clipboard.get_available_mime_types_for_paste.return_value = ['text/uri-list']
+        self.boss.clipboard.get_mime_data.return_value = b'file:///tmp/report.pdf\r\n'
+        self.assertTrue(self.module.clipboard_has_local_file(self.boss))
+        self.boss.clipboard.get_mime_data.return_value = b'https://example.com/a.pdf\n'
+        self.assertFalse(self.module.clipboard_has_local_file(self.boss))
+        self.boss.clipboard.get_mime_data.return_value = b'file:///tmp/a\nfile:///tmp/b\n'
+        self.assertFalse(self.module.clipboard_has_local_file(self.boss))
 
 
 if __name__ == '__main__':

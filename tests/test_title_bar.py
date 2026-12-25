@@ -262,6 +262,7 @@ class SplitControlsTests(unittest.TestCase):
                                has_activity_since_last_focus=False, is_active=True)
         with patch.object(bar.fdt, 'get_boss', return_value=boss), \
                 patch.object(bar, '_ensure_installed', return_value=state), \
+                patch.object(bar._META, 'read_session_labels_cached', return_value={}), \
                 patch.object(bar, '_agent_title', return_value=(None, 'shell')):
             shown = strip(bar.draw_window_title(data))
             self.assertIn('Saved!', shown)
@@ -289,6 +290,48 @@ class SplitControlsTests(unittest.TestCase):
         bar._prune_closed(boss, state)
         self.assertEqual(state['uploading'], set())
         self.assertIsNone(state['notice'])
+
+    def test_copy_output_only_and_shift_click_tooltip(self):
+        from unittest.mock import Mock
+        from kitty.window import CommandOutput
+        window = SimpleNamespace(last_cmd_cmdline='echo hi', as_text=Mock(), cmd_output=Mock())
+        window.as_text.return_value = '\x1b]133;A\x07$ echo hi\n\x1b]133;C\x07hi\n\x1b]133;A\x07'
+        window.cmd_output.return_value = 'hi\n'
+        with patch('kitty.clipboard.set_clipboard_string') as set_clip:
+            bar._copy_command(window, output_only=True)
+        set_clip.assert_called_once_with('hi\n')
+        window.cmd_output.return_value = ''
+        with self.assertRaises(RuntimeError):
+            bar._copy_command(window, output_only=True)
+        self.assertIn('Shift', bar._TOOLTIPS['copy_command']['en'])
+        self.assertIn('Shift', bar._TOOLTIPS['copy_command']['de'])
+        boss = SimpleNamespace(**{bar._STATE_ATTR: {'groups': {}}}, window_id_map={2: window}, set_active_window=Mock())
+        with patch.object(bar, '_copy_command') as copy_cmd:
+            bar._activate(boss, window, 'copy_command', bar.fdt.GLFW_MOD_SHIFT)
+            bar._activate(boss, window, 'copy_output', 0)
+        self.assertEqual(copy_cmd.call_args_list, [
+            unittest.mock.call(window, output_only=True),
+            unittest.mock.call(window, output_only=True),
+        ])
+
+    def test_session_label_overrides_generated_id_in_title_bar(self):
+        import re
+        tab = SimpleNamespace(current_layout=SimpleNamespace(name='splits'))
+        title_bar = SimpleNamespace(screen=SimpleNamespace(columns=120),
+                                    geometry=SimpleNamespace(left=0, right=960), cell_width=8)
+        window = SimpleNamespace(id=1, tabref=lambda: tab, _title_bar_screen=title_bar,
+                                 user_vars={'astro_session': 'home-0bd9'})
+        state = {'groups': {}, 'expanded': set(), 'cells': {}, 'hover': None}
+        boss = SimpleNamespace(**{bar._STATE_ATTR: state}, window_id_map={1: window})
+        data = SimpleNamespace(window_id=1, title='~', needs_attention=False,
+                               has_activity_since_last_focus=False, is_active=True)
+        with patch.object(bar.fdt, 'get_boss', return_value=boss), \
+                patch.object(bar, '_ensure_installed', return_value=state), \
+                patch.object(bar._META, 'read_session_labels_cached', return_value={'home-0bd9': 'Main Ops'}), \
+                patch.object(bar, '_agent_title', return_value=(None, '~')):
+            rendered = re.sub(r'\x1b\[[0-9;]*m', '', bar.draw_window_title(data)).strip()
+        self.assertTrue(rendered.startswith('↻ Main Ops · ~'), rendered)
+        self.assertNotIn('home-0bd9', rendered)
 
 
 if __name__ == '__main__':

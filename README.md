@@ -84,7 +84,7 @@ source ~/.config/kitty/astro_prompt.bash
 | `\|↔\|` | `Ctrl+Alt+=` | Give every pane of this group the same width |
 | `⇕` | `Ctrl+Alt+Shift+=` | Give every pane of this group the same height |
 | copy | `Ctrl+Shift+C` | Copy the selection |
-| `>_` | `Ctrl+Alt+O` | Copy the last shell command with its output |
+| `>_` | `Ctrl+Alt+O` (`+Shift`: output only) | Copy the last shell command with its output (or `Ctrl+Alt+Shift+O` for output only) |
 | keyboard | `Ctrl+Alt+/` | Show kitty's keyboard shortcuts in a separate tab |
 | zoom | `Ctrl+Shift+Z` | Zoom the pane (stack layout) and back |
 | `✕` | `Ctrl+Shift+W` | Close the pane (asks when a job is running) |
@@ -97,6 +97,10 @@ Additional keyboard shortcuts:
   (tree, session names, working directories, and pane groups) to
   `${XDG_CACHE_HOME:-~/.cache}/astro/workspace.json` (private `0600` file, up to
   32 panes). Restoring opens a new tab and reconnects saved persistent sessions.
+  `config/astro_layout.py` also supports named profiles (`save_workspace <name>`,
+  `save_all_workspace <name>` for multi-tab snapshots, `restore_workspace <name>`)
+  and exporting saved or live splits layouts to native Kitty session syntax
+  (`python3 config/astro_layout.py --list`, `--export [name]`).
 
 Ordinary `+→` and `+↓` clicks split the clicked pane right or below. Shift-clicking
 (or `Ctrl+Alt+Shift+R` / `Ctrl+Alt+Shift+D`) adds a full-height column at the tab's
@@ -138,6 +142,13 @@ without restarting the terminal.
   renames refresh within two seconds, including when several sessions share a
   directory. Claude Code panes resolve their session title from
   `~/.claude/sessions/<pid>.json`, including inside local `shpool` sessions.
+  Codex panes resolve their `thread_name` from `~/.codex/session_index.jsonl`
+  by exact UUID (never guessing from recents). Over SSH, `astro-session attach`
+  also syncs `astro_label` and `astro_title` user variables.
+- Pane-control logic is split into `window_title_bar.py` (rendering/clicks),
+  `astro_meta.py` (shared metadata/labels/widths), `astro_proc.py` (`/proc`,
+  `shpool` and agent resolution), and `astro_layout.py` (split equalization,
+  attention jump, workspaces and Kitty session export).
 - A red dot marks a pane whose program rang the bell (an agent finished or
   waits for input); `•` marks background output since the pane last had focus;
   `↑` marks an active SSH image upload. Truncated titles end with `…`.
@@ -165,9 +176,11 @@ without restarting the terminal.
   TUIs. Both mouse bindings take precedence over application mouse handling.
   Ctrl+Shift+V keeps kitty's native clipboard behavior outside SSH.
 - **Over SSH:** in a pane running an `ssh` client, right click, Ctrl+Shift+V
-  and Ctrl+V upload a clipboard image (PNG, JPEG or WebP) over a second connection
-  with the same options and paste the remote path, so remote agent CLIs attach it
-  like a local screenshot. While uploading, the pane title shows `↑`. A left click on a link opens it on this machine, even when
+  and Ctrl+V upload a clipboard image (PNG, JPEG or WebP) — or a single local
+  file copied as `text/uri-list` — over a second connection with the same
+  options and paste the remote path, so remote agent CLIs attach it like a
+  local file (the original local file is never deleted). While uploading, the
+  pane title shows `↑`. A left click on a link opens it on this machine, even when
   a full-screen TUI owns the mouse; the program still receives the click.
   Text pastes and remote OSC 52 clipboard writes work as usual. The second
   connection must log in without a prompt (key or agent); a failed upload shows
@@ -292,14 +305,20 @@ parent directory or an `ASTRO_BASHRC` target inside the checkout.
 Backup directories are private (0700); failures after installation starts remove
 any half-written destination file, print the backup location and show the exact
 `./install.sh --restore BACKUP_DIR` command to restore backed-up files, symlinks
-and `.bashrc`. Run `astro-doctor` (or `astro-doctor --json`) at any time for a
-read-only check of the kitty version, internal APIs, installed files, Bash hook,
-`PATH`, clipboard tools, and `shpool` health. To remove only the managed Bash
-hook block, run:
+and `.bashrc`, or `./install.sh --uninstall` to remove installed Astro files and
+the managed Bash hook while preserving `sessions/default.conf`. Run `astro-doctor`
+(or `astro-doctor --json`) at any time for a read-only check of the kitty
+version, internal APIs, installed files, Bash hook, `PATH`, clipboard tools, and
+`shpool` health (including a warning at 10+ idle detached sessions). To remove
+only the managed Bash hook block, run:
 
 ```sh
 python3 tools/install_bash_hook.py --remove ~/.bashrc
 ```
+
+A weekly GitHub Actions canary workflow (`.github/workflows/kitty-canary.yml`)
+also checks the latest upstream Kitty release against `astro-doctor` and the
+unit suite so API breaks show up early.
 
 This is a bounded restore mechanism, not a full filesystem CAS or
 power-loss transaction.
@@ -362,16 +381,21 @@ On another machine, write the ssh destination into
 `~/.config/kitty/astro_session_host`; the login must work without a prompt.
 The session machine needs `astro-session` in `~/.local/bin` and `astro_meta.py`
 in `~/.config/kitty`, as the installer puts them. On the command line,
-`astro-session list` shows the sessions (including idle duration for detached
-sessions waiting at the prompt), `astro-session kill NAME` ends one by ID or
-unique display name, and typing `exit` in a session ends it as well. In
-`astro-session pick`, enter a number to attach, `Enter`/`n [name]` for a new
-session, `/<query>` to filter (`/` clears), `d <nr>` to end a session (with
-confirmation if attached or busy), or `c`/`q` to cancel.
+`astro-session list` shows the sessions (with `--agents`, `--detached`,
+`--idle [HOURS]` and `--sort activity`), `astro-session label NAME [TEXT]`
+sets or clears a custom display label (stored in
+`${XDG_STATE_HOME:-~/.local/state}/astro/session-labels.json`),
+`astro-session kill NAME` ends one by ID or unique display name, and typing
+`exit` in a session ends it as well. In `astro-session pick`, enter a number to
+attach, `Enter`/`n [name]` for a new session, `/<query>` to filter (`/` clears),
+`r <nr> [label]` to rename/label, `d <nr>` to end a session (with confirmation
+if attached or busy), or `c`/`q` to cancel.
 Closing a pane leaves its session running, so `astro-session prune` ends
 sessions that have been detached for six hours (`--hours`) while their shell
-waits at the prompt with no running program; run it from a timer on the
-session machine. Sessions with a running agent or job are never pruned.
+waits at the prompt with no running program; run
+`astro-session install-prune-timer [--hours H] [--remove]` to manage an hourly
+`systemd --user` timer on the session machine. Sessions with a running agent or
+job are never pruned.
 
 ## Brand assets
 

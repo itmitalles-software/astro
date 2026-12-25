@@ -1,0 +1,44 @@
+name: Kitty Canary
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kitty-canary-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  latest-kitty:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            shellcheck python3 curl jq xz-utils
+      - name: Install latest Kitty release
+        run: |
+          url=$(curl --fail --silent --show-error --location \
+            https://api.github.com/repos/kovidgoyal/kitty/releases/latest \
+            | jq -r '.assets[] | select(.name | test("^kitty-[0-9].*-x86_64\\.txz$")) | .browser_download_url' \
+            | head -n 1)
+          test -n "$url"
+          echo "Downloading $url"
+          curl --fail --location --retry 2 "$url" --output "$RUNNER_TEMP/kitty.txz"
+          mkdir "$RUNNER_TEMP/kitty"
+          tar -xJf "$RUNNER_TEMP/kitty.txz" -C "$RUNNER_TEMP/kitty"
+          printf '%s\n' "$RUNNER_TEMP/kitty/bin" >> "$GITHUB_PATH"
+      - name: Run astro-doctor against latest Kitty
+        continue-on-error: true
+        run: python3 bin/astro-doctor --json || true
+      - name: Run unit and shell checks against latest Kitty
+        run: python3 tools/check.py --require-shellcheck

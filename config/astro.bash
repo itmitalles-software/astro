@@ -62,6 +62,7 @@ if [[ $- == *i* && -n ${SHPOOL_SESSION_NAME-} && ${TERM-} == xterm-kitty ]]; the
         local _rc=${1:-$?}
         unset _astro_rc
         _astro_report_agent
+        printf '\e]1337;SetUserVar=astro_title\a'
         _astro_at_prompt=1
         return "$_rc"
     }

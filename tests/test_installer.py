@@ -343,6 +343,27 @@ class InstallerTests(unittest.TestCase):
             self.assertNotEqual(failed.returncode,0)
             self.assertIn(f"'{source}/install.sh' --restore '",failed.stderr)
 
+    def test_uninstall_removes_installed_files_and_hook_but_keeps_default_session(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source,config,bashrc,env=self.fixture(folder)
+            personal=config/'sessions/default.conf'
+            personal.parent.mkdir(parents=True,exist_ok=True)
+            personal.write_text('# my layout\n')
+            installed=self.install(source,env)
+            self.assertEqual(installed.returncode,0,installed.stderr)
+            self.assertTrue((config/'astro_proc.py').is_file())
+            self.assertTrue((config/'astro_layout.py').is_file())
+            self.assertIn('# >>> Astro greeting >>>',bashrc.read_text())
+            uninstalled=subprocess.run(['/bin/sh',str(source/'install.sh'),'--uninstall'],env=env,text=True,capture_output=True,timeout=12)
+            self.assertEqual(uninstalled.returncode,0,uninstalled.stderr)
+            self.assertFalse((config/'kitty.conf').exists())
+            self.assertFalse((config/'astro_proc.py').exists())
+            self.assertFalse((config/'astro_layout.py').exists())
+            self.assertFalse((Path(env['ASTRO_BIN_DIRECTORY'])/'astro-doctor').exists())
+            self.assertEqual(personal.read_text(),'# my layout\n')
+            self.assertNotIn('# >>> Astro greeting >>>',bashrc.read_text())
+            self.assertEqual(bashrc.read_text(),'# personal shell settings\n')
+
 
 if __name__=='__main__':
     unittest.main()

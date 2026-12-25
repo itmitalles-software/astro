@@ -101,6 +101,47 @@ class MetaTests(unittest.TestCase):
         self.assertEqual(meta.truncate_display('hello', 1), '…')
         self.assertEqual(meta.truncate_display('hello', 0), '')
 
+    def test_session_labels_roundtrip_cache_and_prune(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'astro' / 'session-labels.json'
+            self.assertEqual(meta.read_session_labels(path), {})
+            cache = {}
+            self.assertEqual(meta.read_session_labels_cached(cache, path), {})
+            saved = meta.set_session_label('home-0bd9', '  Main\x1b ' + 'x' * 60, path=path)
+            assert saved is not None
+            self.assertLessEqual(len(saved), meta.LABEL_MAX_CHARS)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(meta.read_session_labels_cached(cache, path)['home-0bd9'], saved)
+            meta.set_session_label('dead-1', 'Old', path=path)
+            meta.prune_session_labels({'home-0bd9'}, path=path)
+            self.assertEqual(set(meta.read_session_labels(path)), {'home-0bd9'})
+            self.assertIsNone(meta.set_session_label('home-0bd9', '   ', path=path))
+            self.assertEqual(meta.read_session_labels(path), {})
+
+    def test_codex_index_and_session_title_exact_uuid(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            codex_dir = home / '.codex'
+            codex_dir.mkdir()
+            sid = '11111111-2222-3333-4444-555555555555'
+            idx = codex_dir / 'session_index.jsonl'
+            idx.write_text(
+                'not-json\n'
+                + json.dumps({'id': sid.upper(), 'thread_name': 'Fix\x1b Tests'}) + '\n'
+                + json.dumps({'id': 'bad-id', 'thread_name': 'Ignored'}) + '\n'
+            )
+            cache = {}
+            self.assertEqual(meta.codex_session_title(title_uuid=sid, home=home, cache=cache), 'Fix Tests')
+            self.assertIsNone(meta.codex_session_title(title_uuid='99999999-2222-3333-4444-555555555555', home=home, cache=cache))
+            with patch.object(meta, 'find_codex_session_id', return_value=sid):
+                self.assertEqual(meta.codex_session_title(pid=123, home=home, cache=cache), 'Fix Tests')
+            sess_file = codex_dir / 'sessions' / '2026' / f'rollout-{sid}.jsonl'
+            sess_file.parent.mkdir(parents=True)
+            sess_file.write_text('{}\n')
+            with sess_file.open('r'):
+                self.assertEqual(meta.find_codex_session_id(os.getpid()), sid)
+
 
 if __name__ == '__main__':
     unittest.main()

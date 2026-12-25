@@ -12,9 +12,12 @@ host named in ~/.config/kitty/astro_session_host.
                                   with NAME, attach to it if it already exists
   astro-session attach NAME       attach, taking it over from another pane
   astro-session kill NAME         end a session by ID or unique display name
-  astro-session pick              choose a session to attach, start, filter or end
+  astro-session label NAME [TEXT] set or clear a custom display label for a session
+  astro-session pick              choose a session to attach, start, filter, label or end
   astro-session list [--tsv]      list the sessions on this machine
   astro-session prune [--hours H] end detached sessions idle at the prompt
+  astro-session install-prune-timer [--hours H] [--remove]
+                                  manage an hourly systemd --user prune timer
 """
 from __future__ import annotations
 
@@ -28,6 +31,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -68,12 +72,16 @@ TEXT = {
         'filter_tag': 'Filter: {query}',
         'attached': 'verbunden',
         'detached': 'frei',
-        'prompt': 'Nr · Enter/n [Name] = neu · /Filter · d Nr = beenden · c = abbrechen: ',
+        'prompt': 'Nr · Enter/n [Name] · /Filter · r Nr [Label] · d Nr = Ende · c: ',
         'prompt_empty': 'Enter/n [Name] = neu · /Filter · c = abbrechen: ',
         'confirm_kill': 'Session "{name}" läuft noch (verbunden oder aktiver Prozess). Wirklich beenden? [j/N]: ',
         'killed': 'Session "{name}" beendet.',
         'kill_failed': 'astro-session: konnte "{name}" nicht beenden: {detail}',
-        'invalid': 'Bitte eine Nummer, Enter, n [Name], /Filter, d Nr oder c.',
+        'label_set': 'Label für "{name}": {label}',
+        'label_cleared': 'Label für "{name}" entfernt.',
+        'timer_installed': 'Prune-Timer installiert: {path}',
+        'timer_removed': 'Prune-Timer entfernt: {path}',
+        'invalid': 'Bitte Nummer, Enter, n [Name], /Filter, r Nr [Label], d Nr oder c.',
     },
     'en': {
         'missing': 'astro-session: shpool is missing. Install it with: cargo install shpool '
@@ -92,12 +100,16 @@ TEXT = {
         'filter_tag': 'filter: {query}',
         'attached': 'attached',
         'detached': 'free',
-        'prompt': 'Nr · Enter/n [name] = new · /filter · d Nr = kill · c = cancel: ',
+        'prompt': 'Nr · Enter/n [name] · /filter · r Nr [label] · d Nr = kill · c: ',
         'prompt_empty': 'Enter/n [name] = new · /filter · c = cancel: ',
         'confirm_kill': 'Session "{name}" is still active (attached or running a process). End it? [y/N]: ',
         'killed': 'Ended session "{name}".',
         'kill_failed': 'astro-session: failed to kill "{name}": {detail}',
-        'invalid': 'Please enter a number, Enter, n [name], /filter, d Nr or c.',
+        'label_set': 'Label for "{name}": {label}',
+        'label_cleared': 'Cleared label for "{name}".',
+        'timer_installed': 'Installed prune timer: {path}',
+        'timer_removed': 'Removed prune timer: {path}',
+        'invalid': 'Please enter a number, Enter, n [name], /filter, r Nr [label], d Nr or c.',
     },
 }
 
@@ -193,6 +205,19 @@ def foreground(shell_pid: int | None) -> tuple[str | None, str | None]:
     return agent, cwd
 
 
+_UNSET = object()
+
+
+def _agent_title(agent: str | None, fg_pid: int | None) -> str | None:
+    if agent == 'claude' and fg_pid:
+        return claude_session_title(fg_pid)
+    if agent == 'agy' and fg_pid:
+        return agy_session_title(fg_pid)
+    if agent == 'codex' and fg_pid:
+        return _META.codex_session_title(fg_pid, home=Path.home())
+    return None
+
+
 def session_display_name(
     name: str,
     shell_pid: int | None,
@@ -200,6 +225,9 @@ def session_display_name(
     cwd: str | None = None,
     comm: str | None = None,
     fg_pid: int | None = None,
+    *,
+    labels: dict[str, str] | None = None,
+    agent_title: object = _UNSET,
 ) -> str:
     """Resolve a human-readable display name for a persistent session."""
     if fg_pid is None and comm is None and shell_pid:
@@ -208,15 +236,18 @@ def session_display_name(
             agent = fg_agent
         if cwd is None:
             cwd = fg_cwd
-    agent_title = None
-    if agent == 'claude' and fg_pid:
-        agent_title = claude_session_title(fg_pid)
-    elif agent == 'agy' and fg_pid:
-        agent_title = agy_session_title(fg_pid)
-    if agent_title:
-        if not is_generated_name(name, cwd) and name.lower() != agent_title.lower():
-            return f'{name} · {agent_title}'
-        return agent_title
+    if labels is None:
+        labels = _META.read_session_labels()
+    label = labels.get(name)
+    resolved_title = _agent_title(agent, fg_pid) if agent_title is _UNSET else agent_title
+    if label:
+        if isinstance(resolved_title, str) and resolved_title and label.lower() != resolved_title.lower():
+            return f'{label} · {resolved_title}'
+        return label
+    if isinstance(resolved_title, str) and resolved_title:
+        if not is_generated_name(name, cwd) and name.lower() != resolved_title.lower():
+            return f'{name} · {resolved_title}'
+        return resolved_title
     if not is_generated_name(name, cwd):
         return name
     if comm and comm not in SHELL_COMMS and comm not in AGENTS:
@@ -242,9 +273,19 @@ def set_title(title: str | None) -> None:
         sys.stdout.flush()
 
 
-def attach(name: str, agent: str | None, extra: list[str], title: str | None = None) -> None:
+def attach(
+    name: str,
+    agent: str | None,
+    extra: list[str],
+    title: str | None = None,
+    *,
+    label: str | None = None,
+    agent_title: str | None = None,
+) -> None:
     set_user_var('astro_session', name)
     set_user_var('astro_agent', agent)
+    set_user_var('astro_label', label)
+    set_user_var('astro_title', agent_title)
     set_title(title)
     os.execv(shpool(), [shpool(), 'attach', *extra, '--', name])
 
@@ -296,6 +337,11 @@ def idle_sessions(hours: float, now_ms: float | None = None) -> list[str]:
     return idle
 
 
+def _drop_label_if_present(name: str) -> None:
+    if _META.session_labels_path().is_file():
+        _META.set_session_label(name, None)
+
+
 def command_prune(hours: float, dry_run: bool) -> None:
     failed = False
     for name in idle_sessions(hours):
@@ -304,6 +350,7 @@ def command_prune(hours: float, dry_run: bool) -> None:
             continue
         result = subprocess.run([shpool(), 'kill', '--', name], capture_output=True, text=True, check=False)
         if result.returncode == 0:
+            _drop_label_if_present(name)
             print(name)
         else:
             failed = True
@@ -313,10 +360,10 @@ def command_prune(hours: float, dry_run: bool) -> None:
         sys.exit(1)
 
 
-def _display_for_session(session: dict) -> tuple[str, str | None, str | None]:
+def _display_for_session(session: dict, *, labels: dict[str, str] | None = None) -> tuple[str, str | None, str | None]:
     shell_pid = session.get('shell_pid')
     fg_pid, comm, agent, cwd = foreground_info(shell_pid)
-    display = session_display_name(session['name'], shell_pid, agent, cwd, comm, fg_pid)
+    display = session_display_name(session['name'], shell_pid, agent, cwd, comm, fg_pid, labels=labels)
     return display, agent, cwd
 
 
@@ -339,13 +386,31 @@ def _resolve_session(name: str, all_sessions: list[dict] | None = None) -> tuple
 
 
 def command_attach(name: str) -> None:
-    found, display, agent, cwd = _resolve_session(name)
-    attach(found['name'], agent, ['--force'], display or cwd)
+    all_sessions = sessions()
+    labels = _META.read_session_labels()
+    found = next((session for session in all_sessions if session['name'] == name), None)
+    title_hint: str | None = None
+    if found is not None:
+        shell_pid = found.get('shell_pid')
+        fg_pid, comm, agent, cwd = foreground_info(shell_pid)
+        title_hint = _agent_title(agent, fg_pid)
+        display = session_display_name(
+            found['name'], shell_pid, agent, cwd, comm, fg_pid,
+            labels=labels, agent_title=title_hint,
+        )
+    else:
+        found, display, agent, cwd = _resolve_session(name, all_sessions=all_sessions)
+        if agent in ('claude', 'agy', 'codex'):
+            fg_pid, _, _, _ = foreground_info(found.get('shell_pid'))
+            title_hint = _agent_title(agent, fg_pid)
+    attach(found['name'], agent, ['--force'], display or cwd,
+           label=labels.get(found['name']), agent_title=title_hint)
 
 
 def _kill_session(name: str) -> tuple[bool, str]:
     result = subprocess.run([shpool(), 'kill', '--', name], capture_output=True, text=True, check=False)
     if result.returncode == 0:
+        _drop_label_if_present(name)
         return True, ''
     return False, (result.stderr or result.stdout).strip() or f'exit {result.returncode}'
 
@@ -356,6 +421,92 @@ def command_kill(name: str) -> None:
     if not ok:
         sys.exit(text('kill_failed', name=found['name'], detail=detail))
     print(found['name'])
+
+
+def command_label(name: str, label: str | None = None, clear: bool = False) -> None:
+    found, _, _, _ = _resolve_session(name)
+    if clear or label is None or not label.strip():
+        _META.set_session_label(found['name'], None)
+        print(text('label_cleared', name=found['name']))
+        return
+    saved = _META.set_session_label(found['name'], label)
+    if saved is None:
+        print(text('label_cleared', name=found['name']))
+        return
+    print(text('label_set', name=found['name'], label=saved))
+
+
+def _atomic_write_unit(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        fd, temporary = tempfile.mkstemp(prefix=f'.{path.name}-', dir=path.parent)
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            os.fchmod(handle.fileno(), 0o644)
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+        temporary = None
+    finally:
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+
+
+def _systemd_exec_arg(value: str) -> str:
+    if any(ch.isspace() or ch in '"\\' for ch in value):
+        escaped = value.replace('\\', '\\\\').replace('"', '\\"')
+        return f'"{escaped}"'
+    return value
+
+
+def command_install_prune_timer(hours: float = 6.0, remove: bool = False, systemd_dir: str | None = None) -> None:
+    target_dir = (
+        Path(systemd_dir)
+        if systemd_dir is not None
+        else Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'systemd' / 'user'
+    )
+    service_path = target_dir / 'astro-session-prune.service'
+    timer_path = target_dir / 'astro-session-prune.timer'
+    manage_systemd = systemd_dir is None and bool(shutil.which('systemctl'))
+    if remove:
+        if manage_systemd:
+            subprocess.run(['systemctl', '--user', 'disable', '--now', timer_path.name], capture_output=True, check=False)
+        service_path.unlink(missing_ok=True)
+        timer_path.unlink(missing_ok=True)
+        if manage_systemd:
+            subprocess.run(['systemctl', '--user', 'daemon-reload'], capture_output=True, check=False)
+        print(text('timer_removed', path=str(timer_path)))
+        return
+    program = _systemd_exec_arg(str(Path(__file__).resolve()))
+    service = (
+        '[Unit]\n'
+        'Description=Prune idle detached Astro shpool sessions\n\n'
+        '[Service]\n'
+        'Type=oneshot\n'
+        'CPUWeight=idle\n'
+        'Nice=19\n'
+        f'ExecStart={program} prune --hours {hours:g}\n'
+    )
+    timer = (
+        '[Unit]\n'
+        'Description=Hourly cleanup of idle detached Astro shpool sessions\n\n'
+        '[Timer]\n'
+        'OnCalendar=hourly\n'
+        'Persistent=true\n'
+        'RandomizedDelaySec=10m\n\n'
+        '[Install]\n'
+        'WantedBy=timers.target\n'
+    )
+    _atomic_write_unit(service_path, service)
+    _atomic_write_unit(timer_path, timer)
+    if manage_systemd:
+        subprocess.run(['systemctl', '--user', 'daemon-reload'], capture_output=True, check=False)
+        subprocess.run(['systemctl', '--user', 'enable', '--now', timer_path.name], capture_output=True, check=False)
+    print(text('timer_installed', path=str(timer_path)))
 
 
 def _idle_hint(session: dict, now_ms: float | None = None) -> str:
@@ -373,13 +524,47 @@ def _idle_hint(session: dict, now_ms: float | None = None) -> str:
 
 def _rows_with_raw(all_sessions: list[dict] | None = None) -> list[tuple[tuple[str, str, str, str, str, str], dict]]:
     items = sessions() if all_sessions is None else all_sessions
+    labels = _META.read_session_labels()
     listed = []
     for session in sorted(items, key=lambda item: item.get('started_at_unix_ms') or 0):
-        display, agent, cwd = _display_for_session(session)
+        display, agent, cwd = _display_for_session(session, labels=labels)
         attached = str(session.get('status', '')).lower() == 'attached'
         started = time.strftime('%d.%m. %H:%M', time.localtime((session.get('started_at_unix_ms') or 0) / 1000))
         listed.append(((session['name'], 'attached' if attached else 'detached', agent or '', cwd or '', started, display), session))
     return listed
+
+
+def _filter_list_entries(
+    entries: list[tuple[tuple[str, str, str, str, str, str], dict]],
+    *,
+    agents_only: bool = False,
+    detached_only: bool = False,
+    idle_hours: float | None = None,
+    sort_by: str = 'started',
+    now_ms: float | None = None,
+) -> list[tuple[tuple[str, str, str, str, str, str], dict]]:
+    now = now_ms if now_ms is not None else time.time() * 1000
+    filtered = []
+    for row, raw in entries:
+        if agents_only and not row[2]:
+            continue
+        if detached_only and row[1] == 'attached':
+            continue
+        if idle_hours is not None:
+            if row[1] == 'attached' or has_children(raw.get('shell_pid')):
+                continue
+            since = raw.get('last_disconnected_at_unix_ms') or raw.get('started_at_unix_ms') or now
+            if now - since < idle_hours * 3600_000:
+                continue
+        filtered.append((row, raw))
+    if sort_by == 'activity':
+        def sort_key(item: tuple[tuple[str, str, str, str, str, str], dict]) -> tuple[int, float]:
+            row, raw = item
+            bucket = 0 if row[1] == 'attached' else (1 if row[2] else 2)
+            stamp = raw.get('last_disconnected_at_unix_ms') or raw.get('started_at_unix_ms') or 0
+            return bucket, -float(stamp)
+        filtered.sort(key=sort_key)
+    return filtered
 
 
 def rows() -> list[tuple[str, str, str, str, str, str]]:
@@ -403,17 +588,36 @@ def _status_width(entries: list[tuple[tuple, str]]) -> int:
     return max(10, max((_META.display_width(_status_label(row[1], hint)) for row, hint in entries), default=10))
 
 
-def command_list(tsv: bool) -> None:
-    if tsv:
+def command_list(
+    tsv: bool,
+    *,
+    agents_only: bool = False,
+    detached_only: bool = False,
+    idle_hours: float | None = None,
+    sort_by: str = 'started',
+) -> None:
+    filtered = agents_only or detached_only or idle_hours is not None or sort_by != 'started'
+    if tsv and not filtered:
         for row in rows():
             print('\t'.join(field.replace('\t', ' ').replace('\r', '').replace('\n', '') for field in row))
         return
-    entries = _rows_with_raw()
+    now_ms = time.time() * 1000
+    entries = _filter_list_entries(
+        _rows_with_raw(),
+        agents_only=agents_only,
+        detached_only=detached_only,
+        idle_hours=idle_hours,
+        sort_by=sort_by,
+        now_ms=now_ms,
+    )
+    if tsv:
+        for row, _ in entries:
+            print('\t'.join(field.replace('\t', ' ').replace('\r', '').replace('\n', '') for field in row))
+        return
     host = os.uname().nodename
     if not entries:
         print(text('none', host=host))
         return
-    now_ms = time.time() * 1000
     display_entries = [(row, _idle_hint(raw, now_ms)) for row, raw in entries]
     width = _display_width([row for row, _ in display_entries])
     status_w = _status_width(display_entries)
@@ -486,6 +690,19 @@ def command_pick() -> None:
         if lower.isdigit() and 1 <= int(lower) <= len(visible):
             command_attach(visible[int(lower) - 1][0][0])
             return
+        parts = raw_answer.split(None, 2)
+        if parts and parts[0].lower() == 'r' and len(parts) >= 2 and parts[1].isdigit():
+            index = int(parts[1])
+            if 1 <= index <= len(visible):
+                sid = visible[index - 1][0][0]
+                new_label = parts[2].strip() if len(parts) >= 3 else None
+                saved = _META.set_session_label(sid, new_label)
+                if saved is None:
+                    print(text('label_cleared', name=sid))
+                else:
+                    print(text('label_set', name=sid, label=saved))
+                all_entries = _rows_with_raw()
+                continue
         if (lower.startswith('d ') or lower.startswith('k ')) and lower[2:].strip().isdigit():
             index = int(lower[2:].strip())
             if 1 <= index <= len(visible):
@@ -519,12 +736,26 @@ def main() -> None:
     attach_parser.add_argument('name')
     kill_parser = commands.add_parser('kill', help='end a session by ID or unique display name')
     kill_parser.add_argument('name')
-    commands.add_parser('pick', help='choose a session to attach, start, filter or end')
+    label_parser = commands.add_parser('label', help='set or clear a custom display label for a session')
+    label_parser.add_argument('name')
+    label_parser.add_argument('label', nargs='?', help='new label (omit to clear)')
+    label_parser.add_argument('--clear', action='store_true', help='remove any stored label')
+    commands.add_parser('pick', help='choose a session to attach, start, filter, label or end')
     listing = commands.add_parser('list', help='list the sessions')
     listing.add_argument('--tsv', action='store_true', help='tab-separated output for scripts')
+    listing.add_argument('--agents', action='store_true', help='show only sessions running an agent CLI')
+    listing.add_argument('--detached', action='store_true', help='show only detached sessions')
+    listing.add_argument('--idle', nargs='?', const=1.0, type=float, metavar='HOURS',
+                         help='show only detached prompt-idle sessions (default 1h)')
+    listing.add_argument('--sort', choices=('started', 'activity'), default='started',
+                         help='sort by start time (default) or activity bucket')
     prune = commands.add_parser('prune', help='end detached sessions idle at the prompt')
     prune.add_argument('--hours', type=float, default=6.0, help='detached for at least (default 6)')
     prune.add_argument('--dry-run', action='store_true', help='only print the names')
+    timer = commands.add_parser('install-prune-timer', help='manage an hourly systemd --user prune timer')
+    timer.add_argument('--hours', type=float, default=6.0, help='detached idle threshold in hours (default 6)')
+    timer.add_argument('--remove', action='store_true', help='remove the installed timer and service units')
+    timer.add_argument('--systemd-dir', help='override systemd user unit directory')
     args = parser.parse_args()
     if args.command == 'new':
         command_new(args.dir, args.name)
@@ -532,14 +763,23 @@ def main() -> None:
         command_attach(args.name)
     elif args.command == 'kill':
         command_kill(args.name)
+    elif args.command == 'label':
+        command_label(args.name, args.label, args.clear)
     elif args.command == 'pick':
         command_pick()
     elif args.command == 'prune':
         if not math.isfinite(args.hours) or args.hours < 0:
             parser.error('--hours must be a non-negative finite number')
         command_prune(args.hours, args.dry_run)
+    elif args.command == 'install-prune-timer':
+        if not math.isfinite(args.hours) or args.hours < 0:
+            parser.error('--hours must be a non-negative finite number')
+        command_install_prune_timer(args.hours, args.remove, args.systemd_dir)
     else:
-        command_list(args.tsv)
+        if args.idle is not None and (not math.isfinite(args.idle) or args.idle < 0):
+            parser.error('--idle must be a non-negative finite number')
+        command_list(args.tsv, agents_only=args.agents, detached_only=args.detached,
+                     idle_hours=args.idle, sort_by=args.sort)
 
 
 if __name__ == '__main__':

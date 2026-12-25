@@ -172,7 +172,7 @@ class SessionProgramTests(unittest.TestCase):
                 patch.object(session, '_display_for_session', side_effect=lambda s: displays[s['name']]), \
                 patch.object(session, 'attach') as attach:
             session.command_attach('sysops')
-        attach.assert_called_once_with('home-0bd9', 'agy', ['--force'], 'SYSOPS')
+        attach.assert_called_once_with('home-0bd9', 'agy', ['--force'], 'SYSOPS', label=None, agent_title=None)
         displays['home-1234'] = ('SYSOPS', 'agy', '~')
         with patch.object(session, 'sessions', return_value=listed), \
                 patch.object(session, '_display_for_session', side_effect=lambda s: displays[s['name']]), \
@@ -275,6 +275,55 @@ class SessionProgramTests(unittest.TestCase):
                 patch.object(session.sys, 'stdout', io.StringIO()):
             session.command_pick()
         new_cmd.assert_called_once_with(None, 'MyWork')
+
+    def test_labels_filters_sorting_pick_rename_and_prune_timer(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state_dir = Path(folder) / 'state'
+            unit_dir = Path(folder) / 'systemd'
+            with patch.dict(os.environ, {'XDG_STATE_HOME': str(state_dir)}):
+                listed = [{'name': 'home-0bd9', 'shell_pid': 10}]
+                with patch.object(session, 'sessions', return_value=listed), \
+                        patch.object(session, '_display_for_session', return_value=('home-0bd9', None, '~')), \
+                        patch.object(session.sys, 'stdout', io.StringIO()):
+                    session.command_label('home-0bd9', 'Release Desk')
+                self.assertEqual(session._META.read_session_labels(), {'home-0bd9': 'Release Desk'})
+                self.assertEqual(
+                    session.session_display_name('home-0bd9', 1, None, '~', 'bash', 10, labels={'home-0bd9': 'Release Desk'}),
+                    'Release Desk',
+                )
+                self.assertEqual(
+                    session.session_display_name('home-0bd9', 1, 'claude', '~', 'claude', 10,
+                                                 labels={'home-0bd9': 'Release Desk'}, agent_title='CORE'),
+                    'Release Desk · CORE',
+                )
+                entries = [
+                    (('s-free', 'detached', '', '~', '01.01. 01:00', 'free'), {'name': 's-free', 'status': 'Disconnected', 'shell_pid': 1, 'last_disconnected_at_unix_ms': 1000}),
+                    (('s-agent', 'detached', 'claude', '~', '01.01. 02:00', 'agent'), {'name': 's-agent', 'status': 'Disconnected', 'shell_pid': 2, 'last_disconnected_at_unix_ms': 2000}),
+                    (('s-live', 'attached', '', '~', '01.01. 03:00', 'live'), {'name': 's-live', 'status': 'Attached', 'shell_pid': 3, 'last_disconnected_at_unix_ms': 500}),
+                ]
+                with patch.object(session, 'has_children', return_value=False):
+                    self.assertEqual([r[0][0] for r in session._filter_list_entries(entries, agents_only=True)], ['s-agent'])
+                    self.assertEqual([r[0][0] for r in session._filter_list_entries(entries, detached_only=True)], ['s-free', 's-agent'])
+                    self.assertEqual([r[0][0] for r in session._filter_list_entries(entries, idle_hours=2, now_ms=10 * 3600_000)], ['s-free', 's-agent'])
+                    self.assertEqual([r[0][0] for r in session._filter_list_entries(entries, sort_by='activity')], ['s-live', 's-agent', 's-free'])
+                with patch.object(session, '_rows_with_raw', side_effect=[entries, entries]), \
+                        patch.object(session, 'has_children', return_value=False), \
+                        patch('builtins.input', side_effect=['r 1 Main', 'q']), \
+                        patch.object(session.sys, 'stdout', io.StringIO()):
+                    session.command_pick()
+                self.assertEqual(session._META.read_session_labels()['s-free'], 'Main')
+
+            with patch.object(session.sys, 'stdout', io.StringIO()):
+                session.command_install_prune_timer(hours=8, systemd_dir=str(unit_dir))
+            service = (unit_dir / 'astro-session-prune.service').read_text()
+            timer = (unit_dir / 'astro-session-prune.timer').read_text()
+            self.assertIn('CPUWeight=idle', service)
+            self.assertIn('prune --hours 8', service)
+            self.assertIn('OnCalendar=hourly', timer)
+            with patch.object(session.sys, 'stdout', io.StringIO()):
+                session.command_install_prune_timer(remove=True, systemd_dir=str(unit_dir))
+            self.assertFalse((unit_dir / 'astro-session-prune.service').exists())
+            self.assertFalse((unit_dir / 'astro-session-prune.timer').exists())
 
 
 class LauncherTests(unittest.TestCase):
@@ -435,13 +484,13 @@ class SessionShellHookTests(unittest.TestCase):
     def test_prompt_clears_and_agent_start_is_reported(self):
         out = self.run_hook('claude() { :; }; eval "$PROMPT_COMMAND"; claude; echo after')
         encoded = base64.b64encode(b'claude').decode()
-        self.assertEqual(out, '\x1b]1337;SetUserVar=astro_agent\x07'
+        self.assertEqual(out, '\x1b]1337;SetUserVar=astro_agent\x07\x1b]1337;SetUserVar=astro_title\x07'
                               f'\x1b]1337;SetUserVar=astro_agent={encoded}\x07after\n')
 
     def test_hermes_hybrid_reports_hermes(self):
         out = self.run_hook('hermes-hybrid() { :; }; eval "$PROMPT_COMMAND"; hermes-hybrid')
         encoded = base64.b64encode(b'hermes').decode()
-        self.assertEqual(out, '\x1b]1337;SetUserVar=astro_agent\x07'
+        self.assertEqual(out, '\x1b]1337;SetUserVar=astro_agent\x07\x1b]1337;SetUserVar=astro_title\x07'
                               f'\x1b]1337;SetUserVar=astro_agent={encoded}\x07')
 
     def test_kitty_shell_integration_runs_before_astro_session_hook(self):
@@ -474,7 +523,7 @@ class SessionShellHookTests(unittest.TestCase):
 
     def test_only_the_first_command_after_a_prompt_counts(self):
         out = self.run_hook('claude() { :; }; eval "$PROMPT_COMMAND"; echo first; claude')
-        self.assertEqual(out, '\x1b]1337;SetUserVar=astro_agent\x07first\n')
+        self.assertEqual(out, '\x1b]1337;SetUserVar=astro_agent\x07\x1b]1337;SetUserVar=astro_title\x07first\n')
 
     def test_ordinary_panes_and_other_terminals_get_no_hook(self):
         for extra in ({'SHPOOL_SESSION_NAME': ''}, {'TERM': 'xterm-256color'}):

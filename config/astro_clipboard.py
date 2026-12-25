@@ -7,12 +7,14 @@ with the same options, so the pasted path exists where the remote program runs.
 import importlib.util
 import os
 from pathlib import Path
+import re
 import select
 import shlex
 import signal
 import subprocess
 import tempfile
 import time
+from urllib.parse import unquote, urlsplit
 
 from kittens.tui.handler import result_handler
 
@@ -21,6 +23,8 @@ MAX_SAVED_IMAGES = 50
 MAX_IMAGE_AGE_SECONDS = 7 * 86400
 UPLOAD_TIMEOUT_SECONDS = 30
 UPLOAD_POLL_SECONDS = 0.05
+UPLOAD_PREFIXES = ('screenshot', 'file')
+SAFE_FILE_SUFFIX = re.compile(r'^\.[A-Za-z0-9]{1,10}$')
 
 IMAGE_FORMATS = (
     ('image/png', '.png', lambda data: data.startswith(b'\x89PNG\r\n\x1a\n')),
@@ -54,20 +58,27 @@ def _load_meta():
 _META = _load_meta()
 
 
-def remote_save_script(suffix: str = '.png') -> str:
+def remote_save_script(suffix: str = '.png', prefix: str = 'screenshot') -> str:
     """POSIX sh: same private directory and limits as the local cache."""
-    if suffix not in IMAGE_SUFFIXES:
-        raise ValueError(f'Unsupported image suffix: {suffix}')
-    name_expr = ' -o '.join(f'-name "screenshot-*{ext}"' for ext in IMAGE_SUFFIXES)
+    if prefix not in UPLOAD_PREFIXES:
+        raise ValueError(f'Unsupported upload prefix: {prefix}')
+    if prefix == 'screenshot':
+        if suffix not in IMAGE_SUFFIXES:
+            raise ValueError(f'Unsupported image suffix: {suffix}')
+        safe_suffix = suffix
+    else:
+        safe_suffix = suffix.lower() if SAFE_FILE_SUFFIX.fullmatch(suffix) else '.bin'
+    parts = [f'-name "screenshot-*{ext}"' for ext in IMAGE_SUFFIXES] + ['-name "file-*"']
+    name_expr = ' -o '.join(parts)
     return (
         'umask 077; dir="${XDG_CACHE_HOME:-$HOME/.cache}/astro/clipboard"; mkdir -p "$dir" || exit; chmod 700 "$dir" || exit; '
-        'file=$(mktemp "$dir/screenshot-XXXXXXXXXX") || exit; '
-        f'if ! cat >"$file" || ! mv "$file" "$file{suffix}"; then rm -f "$file"; exit 1; fi; '
+        f'file=$(mktemp "$dir/{prefix}-XXXXXXXXXX") || exit; '
+        f'if ! cat >"$file" || ! mv "$file" "$file{safe_suffix}"; then rm -f "$file"; exit 1; fi; '
         f'saved() {{ find "$dir" -maxdepth 1 -type f \\( {name_expr} \\) "$@"; }}; '
         f'saved -mtime +{MAX_IMAGE_AGE_SECONDS // 86400} -exec rm -f {{}} +; '
         f'saved -exec ls -1t -- {{}} + | tail -n +{MAX_SAVED_IMAGES + 1} | '
         'while IFS= read -r old; do rm -f "$old"; done; '
-        f'printf "%s\\n" "$file{suffix}"'
+        f'printf "%s\\n" "$file{safe_suffix}"'
     )
 
 
@@ -76,7 +87,7 @@ REMOTE_SAVE_SCRIPT = remote_save_script('.png')
 
 
 def _prune_clipboard_cache(cache: Path, keep: Path | None = None) -> None:
-    """Keep up to MAX_SAVED_IMAGES recent regular screenshot files for 7 days."""
+    """Keep up to MAX_SAVED_IMAGES recent regular screenshot/file uploads for 7 days."""
     import stat
 
     cutoff_ns = (time.time() - MAX_IMAGE_AGE_SECONDS) * 1_000_000_000
@@ -84,7 +95,9 @@ def _prune_clipboard_cache(cache: Path, keep: Path | None = None) -> None:
     try:
         with os.scandir(cache) as it:
             for entry in it:
-                if not (entry.name.startswith('screenshot-') and entry.name.endswith(IMAGE_SUFFIXES)):
+                is_shot = entry.name.startswith('screenshot-') and entry.name.endswith(IMAGE_SUFFIXES)
+                is_file = entry.name.startswith('file-')
+                if not (is_shot or is_file):
                     continue
                 try:
                     st = entry.stat(follow_symlinks=False)
@@ -219,12 +232,70 @@ def ssh_connection_args(cmdline: list[str]) -> list[str] | None:
     return None
 
 
-def ssh_upload_command(cmdline: list[str], suffix: str = '.png') -> list[str] | None:
+def parse_single_file_uri(raw: bytes) -> str:
+    """Return a validated regular local file path from a single-entry text/uri-list."""
+    import stat
+
+    lines = [
+        line.strip()
+        for line in raw.decode('utf-8', errors='replace').splitlines()
+        if line.strip() and not line.lstrip().startswith('#')
+    ]
+    if len(lines) != 1:
+        return ''
+    parsed = urlsplit(lines[0])
+    if parsed.scheme != 'file' or parsed.netloc not in ('', 'localhost'):
+        return ''
+    path_str = unquote(parsed.path)
+    if not path_str.startswith('/') or '\x00' in path_str:
+        return ''
+    try:
+        st = os.lstat(path_str)
+    except OSError:
+        return ''
+    if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > MAX_IMAGE_BYTES:
+        return ''
+    return str(Path(path_str).resolve())
+
+
+def clipboard_payload() -> str:
+    """Return a saved screenshot path, 'file:<path>' for a single copied file, or ''."""
+    image = clipboard_image()
+    if image:
+        return image
+    backends = []
+    if os.environ.get('WAYLAND_DISPLAY'):
+        backends.append((['wl-paste', '--list-types'],
+                         ['wl-paste', '--no-newline', '--type', 'text/uri-list']))
+        if os.environ.get('DISPLAY'):
+            backends.append((['xclip', '-selection', 'clipboard', '-out', '-target', 'TARGETS'],
+                             ['xclip', '-selection', 'clipboard', '-out', '-target', 'text/uri-list']))
+    else:
+        backends.append((['xclip', '-selection', 'clipboard', '-out', '-target', 'TARGETS'],
+                         ['xclip', '-selection', 'clipboard', '-out', '-target', 'text/uri-list']))
+    try:
+        for index, (types_cmd, uri_cmd) in enumerate(backends):
+            try:
+                types = read_bounded(types_cmd, 64 * 1024, 2)
+                if b'text/uri-list' not in types.splitlines():
+                    return ''
+                raw = read_bounded(uri_cmd, 64 * 1024, 2)
+                path = parse_single_file_uri(raw)
+                return f'file:{path}' if path else ''
+            except FileNotFoundError:
+                if index + 1 == len(backends):
+                    return ''
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ''
+    return ''
+
+
+def ssh_upload_command(cmdline: list[str], suffix: str = '.png', prefix: str = 'screenshot') -> list[str] | None:
     """Build the command that stores stdin next to the remote program."""
     connection = ssh_connection_args(cmdline)
     if connection is None:
         return None
-    script = remote_save_script(suffix)
+    script = remote_save_script(suffix, prefix=prefix)
     return [cmdline[0], *SSH_UPLOAD_OPTIONS, *connection, 'sh -c ' + shlex.quote(script)]
 
 
@@ -259,11 +330,17 @@ def _is_german() -> bool:
 
 
 def _is_safe_remote_path(remote: str) -> bool:
-    return (
-        remote.startswith('/')
-        and remote.endswith(IMAGE_SUFFIXES)
-        and not any(ord(ch) < 32 or ord(ch) == 127 or 0x80 <= ord(ch) <= 0x9F for ch in remote)
-    )
+    if not remote.startswith('/'):
+        return False
+    if any(ord(ch) < 32 or ord(ch) == 127 or 0x80 <= ord(ch) <= 0x9F for ch in remote):
+        return False
+    name = os.path.basename(remote)
+    if name.startswith('screenshot-'):
+        return name.endswith(IMAGE_SUFFIXES)
+    if name.startswith('file-'):
+        suffix = Path(name).suffix.lower()
+        return bool(SAFE_FILE_SUFFIX.fullmatch(suffix))
+    return False
 
 
 def _set_uploading(boss, window_id: int, active: bool) -> None:
@@ -292,7 +369,7 @@ def report_upload_failure(boss, detail: str) -> None:
 
 
 def upload_image(boss, window_id: int, image_path: str, command: list[str],
-                 ssh_cmdline: list[str] | None = None) -> None:
+                 ssh_cmdline: list[str] | None = None, unlink_local: bool = True) -> None:
     """Upload without blocking kitty, then paste the remote path."""
     from kitty.fast_data_types import add_timer, remove_timer
 
@@ -305,7 +382,8 @@ def upload_image(boss, window_id: int, image_path: str, command: list[str],
     except OSError as error:
         output.close()
         errors.close()
-        local.unlink(missing_ok=True)
+        if unlink_local:
+            local.unlink(missing_ok=True)
         report_upload_failure(boss, str(error))
         return
     _set_uploading(boss, window_id, True)
@@ -333,7 +411,8 @@ def upload_image(boss, window_id: int, image_path: str, command: list[str],
             remove_timer(timer_id)
             output.close()
             errors.close()
-            local.unlink(missing_ok=True)
+            if unlink_local:
+                local.unlink(missing_ok=True)
             _set_uploading(boss, window_id, False)
         remote = lines[-1] if lines else ''
         if status != 0 or not _is_safe_remote_path(remote):
@@ -352,7 +431,7 @@ def upload_image(boss, window_id: int, image_path: str, command: list[str],
 
 
 def main(args: list[str]) -> str:
-    return clipboard_image()
+    return clipboard_payload()
 
 
 @result_handler()
@@ -361,17 +440,25 @@ def handle_result(args, image_path, target_window_id, boss):
     if window is None:
         return
     if image_path:
+        is_file_ref = image_path.startswith('file:')
+        actual_path = image_path[5:] if is_file_ref else image_path
         ssh_cmdline = window_ssh_cmdline(window)
         if ssh_cmdline is None:
-            window.paste_with_actions(shlex.quote(image_path) + ' ')
+            window.paste_with_actions(shlex.quote(actual_path) + ' ')
             return
-        suffix = Path(image_path).suffix.lower()
-        command = ssh_upload_command(ssh_cmdline, suffix=suffix if suffix in IMAGE_SUFFIXES else '.png')
+        raw_suffix = Path(actual_path).suffix.lower()
+        if is_file_ref:
+            suffix = raw_suffix if SAFE_FILE_SUFFIX.fullmatch(raw_suffix) else '.bin'
+            command = ssh_upload_command(ssh_cmdline, suffix=suffix, prefix='file')
+        else:
+            suffix = raw_suffix if raw_suffix in IMAGE_SUFFIXES else '.png'
+            command = ssh_upload_command(ssh_cmdline, suffix=suffix, prefix='screenshot')
         if command is None:
-            Path(image_path).unlink(missing_ok=True)
+            if not is_file_ref:
+                Path(actual_path).unlink(missing_ok=True)
             report_upload_failure(boss, ' '.join(ssh_cmdline))
             return
-        upload_image(boss, target_window_id, image_path, command, ssh_cmdline=ssh_cmdline)
+        upload_image(boss, target_window_id, actual_path, command, ssh_cmdline=ssh_cmdline, unlink_local=not is_file_ref)
     elif args and 'ssh-upload' in args[1:]:
         reason = 'Zwischenablage-Bild nicht verfügbar' if _is_german() else 'clipboard image unavailable'
         report_upload_failure(boss, reason)

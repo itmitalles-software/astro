@@ -12,12 +12,15 @@ case "$#:${1-}" in
     0:) ;;
     1:--help|1:-h)
         printf '%s\n' \
-            'Usage: ./install.sh [--restore BACKUP_DIR]' \
+            'Usage: ./install.sh [--restore BACKUP_DIR | --uninstall]' \
             'Install Astro for the current user; running panes and jobs stay open.' \
             'Use --restore BACKUP_DIR to restore files from an astro-backup-* directory.' \
+            'Use --uninstall to remove installed Astro files and the bashrc hook (keeps sessions/default.conf).' \
             'Staging: KITTY_CONFIG_DIRECTORY, XDG_DATA_HOME, ASTRO_BIN_DIRECTORY, ASTRO_BASHRC.' \
             'Set ASTRO_REPLACE_SESSION=1 to replace the default session with a backup.'
         exit 0 ;;
+    1:--uninstall)
+        mode=uninstall ;;
     2:--restore)
         if [ -z "${2-}" ] || [ -L "$2" ] || [ ! -d "$2" ]; then
             printf 'Error: backup directory not found: %s\n' "${2-}" >&2
@@ -45,8 +48,43 @@ font_dir=$data_dir/fonts/astro-pane-controls
 bin_dir=${ASTRO_BIN_DIRECTORY:-$HOME/.local/bin}
 bashrc=${ASTRO_BASHRC:-$HOME/.bashrc}
 supported=0.49.2
-config_files='kitty.conf window_title_bar.py reload_pane_controls.py astro_meta.py astro_clipboard.py astro_remote.py ssh_input.conf astro_sessions.py astro_sessions.conf astro_intro.py astro.bash astro_prompt.bash sessions/default.conf'
+config_files='kitty.conf window_title_bar.py reload_pane_controls.py astro_meta.py astro_proc.py astro_layout.py astro_clipboard.py astro_remote.py ssh_input.conf astro_sessions.py astro_sessions.conf astro_intro.py astro.bash astro_prompt.bash sessions/default.conf'
 replace_session=${ASTRO_REPLACE_SESSION:-0}
+
+if [ "$mode" = uninstall ]; then
+    for file in $config_files; do
+        if [ "$file" = sessions/default.conf ]; then
+            if [ -e "$config_dir/$file" ] || [ -L "$config_dir/$file" ]; then
+                printf 'Keeping personal workspace: %s\n' "$config_dir/$file"
+            fi
+            continue
+        fi
+        rm -f "$config_dir/$file"
+    done
+    rm -f "$config_dir/kitty.app.png" \
+        "$data_dir/applications/astro.desktop" \
+        "$bin_dir/astro" "$bin_dir/astro-session" "$bin_dir/astro-shell" "$bin_dir/astro-doctor" \
+        "$data_dir/icons/hicolor/scalable/apps/astro.svg" \
+        "$font_dir/AstroPaneControls.ttf"
+    for size in 32 64 128 256 512; do
+        rm -f "$data_dir/icons/hicolor/${size}x${size}/apps/astro.png"
+    done
+    rmdir "$font_dir" 2>/dev/null || :
+    if [ -f "$bashrc" ] || [ -L "$bashrc" ]; then
+        python3 "$here/tools/install_bash_hook.py" --remove "$bashrc"
+    fi
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database "$data_dir/applications" || echo "Warning: update-desktop-database failed." >&2
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -f -t "$data_dir/icons/hicolor" >/dev/null 2>&1 || :
+    fi
+    if command -v fc-cache >/dev/null 2>&1; then
+        fc-cache -f "$data_dir/fonts" >/dev/null 2>&1 || :
+    fi
+    printf 'Uninstalled Astro from %s (sessions/default.conf preserved).\n' "$config_dir"
+    exit 0
+fi
 
 if [ "$mode" = restore ]; then
     restore_entry() {
