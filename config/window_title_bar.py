@@ -37,10 +37,12 @@ _AGENT_CACHE_SECONDS = 2.0
 _SESSION_CLIENTS = ("shpool", "ssh", "astro-shell")
 # Marks the session name in the title: the shell keeps running when the pane closes.
 _SESSION_GLYPH = "\u21bb"
+_GENERATED_SESSION = re.compile(r".+-(?:[0-9a-f]{4}|[0-9]+)$")
 _UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 _LEADING_SYMBOLS = re.compile(r"^[^\w~/.]+")
 _ATTENTION_COLOR = "251;73;52"
 _HOVER_POLL_SECONDS = 0.12
+_SHPOOL_CACHE: dict[str, Any] = {}
 _REPORTED_FAILURES: set[str] = set()
 
 
@@ -180,6 +182,181 @@ def _color_sgr(color: str | None, bold: bool = False) -> str:
 _UNSET = object()
 
 
+def _is_generated_session(session: str) -> bool:
+    """True for auto-generated shpool placeholder IDs such as home-0bd9 or home-1."""
+    return bool(session and _GENERATED_SESSION.fullmatch(session))
+
+
+def _read_proc_bytes(path: str, limit: int = 65536) -> bytes | None:
+    """Read a /proc file via os.open so unit-test mocks on builtins.open are untouched."""
+    import os
+
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        chunks = []
+        remaining = limit
+        while remaining > 0:
+            chunk = os.read(fd, min(remaining, 16384))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _proc_stat_fields(pid: int) -> list[str] | None:
+    raw = _read_proc_bytes(f"/proc/{pid}/stat", 4096)
+    if not raw:
+        return None
+    try:
+        return raw.decode("utf-8", errors="replace").rsplit(")", 1)[1].split()
+    except IndexError:
+        return None
+
+
+def _is_shpool_daemon(pid: int) -> bool:
+    comm = _read_proc_bytes(f"/proc/{pid}/comm", 256)
+    if comm is None or comm.strip() != b"shpool":
+        return False
+    cmdline = _read_proc_bytes(f"/proc/{pid}/cmdline", 4096)
+    return cmdline is not None and b"daemon" in cmdline.split(b"\0")
+
+
+def _find_shpool_daemon_pids(cache: dict[str, Any]) -> list[int]:
+    import os
+    import time
+
+    cached = cache.get("_shpool_daemons")
+    if isinstance(cached, list) and cached:
+        alive = [pid for pid in cached if _is_shpool_daemon(pid)]
+        if alive:
+            cache["_shpool_daemons"] = alive
+            return alive
+    now = time.monotonic()
+    if now - cache.get("_shpool_daemon_miss_at", -10.0) < 5.0:
+        return []
+    uid = os.getuid()
+    found: list[int] = []
+    try:
+        with os.scandir("/proc") as entries:
+            for entry in entries:
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    if os.lstat(entry.path).st_uid != uid:
+                        continue
+                except OSError:
+                    continue
+                pid = int(entry.name)
+                if _is_shpool_daemon(pid):
+                    found.append(pid)
+    except OSError:
+        pass
+    if found:
+        cache["_shpool_daemons"] = found
+        cache.pop("_shpool_daemon_miss_at", None)
+    else:
+        cache["_shpool_daemons"] = []
+        cache["_shpool_daemon_miss_at"] = now
+    return found
+
+
+def _local_shpool_shell_pid(session: str, state: dict[str, Any] | None = None) -> int | None:
+    """Resolve the shell PID of a local shpool session without spawning subprocesses."""
+    import os
+    import time
+
+    if not session:
+        return None
+    cache = state if state is not None else _SHPOOL_CACHE
+    shells = cache.setdefault("_shpool_shells", {})
+    cached = shells.get(session)
+    if cached is not None:
+        spid, starttime = cached
+        fields = _proc_stat_fields(spid)
+        if fields is not None and len(fields) > 19 and fields[19] == starttime:
+            return spid
+    now = time.monotonic()
+    if now - cache.get("_shpool_scan_at", -10.0) < 1.0:
+        return None
+    cache["_shpool_scan_at"] = now
+    daemon_pids = _find_shpool_daemon_pids(cache)
+    if not daemon_pids:
+        return None
+    new_shells: dict[str, tuple[int, str]] = {}
+    for dpid in daemon_pids:
+        child_pids: set[int] = set()
+        try:
+            with os.scandir(f"/proc/{dpid}/task") as tasks:
+                for task in tasks:
+                    raw_children = _read_proc_bytes(f"{task.path}/children", 16384)
+                    if not raw_children:
+                        continue
+                    for token in raw_children.split():
+                        if token.isdigit():
+                            child_pids.add(int(token))
+        except OSError:
+            continue
+        for spid in child_pids:
+            env = _read_proc_bytes(f"/proc/{spid}/environ", 131072)
+            if not env:
+                continue
+            sname = ""
+            for item in env.split(b"\0"):
+                if item.startswith(b"SHPOOL_SESSION_NAME="):
+                    sname = item.split(b"=", 1)[1].decode("utf-8", errors="replace")
+                    break
+            if not sname:
+                continue
+            fields = _proc_stat_fields(spid)
+            if fields is not None and len(fields) > 19:
+                new_shells[sname] = (spid, fields[19])
+    cache["_shpool_shells"] = new_shells
+    hit = new_shells.get(session)
+    return hit[0] if hit is not None else None
+
+
+def _session_foreground_pid(session: str, state: dict[str, Any] | None = None) -> int | None:
+    shell_pid = _local_shpool_shell_pid(session, state)
+    if shell_pid is None:
+        return None
+    fields = _proc_stat_fields(shell_pid)
+    if fields is None or len(fields) <= 5:
+        return None
+    try:
+        tpgid = int(fields[5])
+    except ValueError:
+        return None
+    return tpgid if tpgid > 0 else shell_pid
+
+
+def _foreground_pid(window: Any, state: dict[str, Any] | None = None) -> int | None:
+    import os
+
+    try:
+        pgrp = os.tcgetpgrp(window.child.child_fd)
+    except (OSError, TypeError, AttributeError):
+        return None
+    session = _session_name(window)
+    if not session:
+        return pgrp
+    raw_comm = _read_proc_bytes(f"/proc/{pgrp}/comm", 256)
+    comm = raw_comm.decode("utf-8", errors="replace").strip() if raw_comm is not None else ""
+    if comm in ("shpool", "astro-shell"):
+        fg_pid = _session_foreground_pid(session, state)
+        return fg_pid if fg_pid is not None else pgrp
+    if comm == "ssh":
+        return None
+    return pgrp
+
+
 def _agent_title(window: Any, title: str, state: dict[str, Any], _detected: Any = _UNSET) -> tuple[str | None, str]:
     """Return the agent CLI running in the pane and its cleaned-up title."""
     import os
@@ -190,26 +367,43 @@ def _agent_title(window: Any, title: str, state: dict[str, Any], _detected: Any 
     cached = cache.get(window.id)
     if cached is not None and cached[1] == title and now - cached[0] < _AGENT_CACHE_SECONDS:
         return cached[2], cached[3]
-    agent = _detect_agent(window) if _detected is _UNSET else _detected
-    agy_title = _agy_session_title(window) if agent == "agy" else None
-    shown = agy_title or title
+    agent = _detect_agent(window, state) if _detected is _UNSET else _detected
+    fg_pid = _foreground_pid(window, state) if agent in ("agy", "claude", "codex") else None
+    agy_title = None
+    claude_title = None
+    claude_source = None
+    if agent == "agy":
+        agy_title = _agy_session_title(window) if fg_pid is None else _agy_session_title(window, pid=fg_pid)
+    elif agent == "claude" and fg_pid is not None:
+        claude_title, claude_source = _claude_session_title(window, pid=fg_pid)
+    explicit_title = agy_title or (claude_title if claude_source in ("user", "auto") else None)
+    shown = explicit_title or title
     if agent is not None:
         # Drop spinners and status glyphs that agents put in front of OSC titles.
-        if agy_title is None:
+        if explicit_title is None:
             shown = _LEADING_SYMBOLS.sub("", shown).strip()
         defaults = {"claude": ("claude", "claude code"), "codex": ("codex",),
                     "hermes": ("hermes", "hermes agent"), "agy": ("agy",)}
         if shown.lower() in defaults[agent]:
             shown = ""
+        if agent == "claude" and not shown and claude_title:
+            shown = claude_title
         if agent == "codex" and (not shown or _UUID.fullmatch(shown)):
             # Codex titles itself with a session id; the directory says more.
-            cwd = window.cwd_of_child or ""
+            cwd = ""
+            if fg_pid is not None and _session_name(window):
+                try:
+                    cwd = os.readlink(f"/proc/{fg_pid}/cwd")
+                except OSError:
+                    cwd = ""
+            if not cwd:
+                cwd = window.cwd_of_child or ""
             shown = "~" if cwd == os.path.expanduser("~") else os.path.basename(cwd.rstrip("/"))
     cache[window.id] = (now, title, agent, shown)
     return agent, shown
 
 
-def _detect_agent(window: Any) -> str | None:
+def _detect_agent(window: Any, state: dict[str, Any] | None = None) -> str | None:
     import os
 
     try:
@@ -218,7 +412,13 @@ def _detect_agent(window: Any) -> str | None:
             name = f.read().strip()
     except (OSError, TypeError, AttributeError):
         return None
-    if name in _SESSION_CLIENTS and _session_name(window):
+    if name in _SESSION_CLIENTS and (session := _session_name(window)):
+        if name in ("shpool", "astro-shell"):
+            fg_pid = _session_foreground_pid(session, state)
+            if fg_pid is not None:
+                raw_comm = _read_proc_bytes(f"/proc/{fg_pid}/comm", 256)
+                fg_name = raw_comm.decode("utf-8", errors="replace").strip() if raw_comm is not None else ""
+                return fg_name if fg_name in _AGENTS else None
         # A persistent session (astro-session): its shell reports the agent.
         name = getattr(window, "user_vars", {}).get("astro_agent", "")
     return name if name in _AGENTS else None
@@ -227,6 +427,58 @@ def _detect_agent(window: Any) -> str | None:
 def _session_name(window: Any) -> str:
     """Return the persistent session (astro-session) shown in this pane, if any."""
     return _BAD_TITLE_CHARS.sub("", str(getattr(window, "user_vars", {}).get("astro_session", "")))
+
+
+def _read_claude_session(path: str) -> tuple[tuple[int, int, int], str | None, str | None] | None:
+    import json
+    import os
+    import stat
+
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOFOLLOW)
+    with os.fdopen(fd, encoding="utf-8", errors="replace") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        data = json.loads(f.read(65536))
+    if not isinstance(data, dict):
+        return None
+    raw_name = data.get("name")
+    title = _BAD_TITLE_CHARS.sub("", raw_name).strip() or None if isinstance(raw_name, str) else None
+    raw_source = data.get("nameSource")
+    source = raw_source if isinstance(raw_source, str) else None
+    return (st.st_ino, st.st_mtime_ns, st.st_size), title, source
+
+
+def _claude_session_title(window: Any, pid: int | None = None) -> tuple[str | None, str | None]:
+    """Read Claude Code's session name and source from ~/.claude/sessions/<pid>.json."""
+    import os
+    import stat
+
+    try:
+        if pid is None:
+            pid = _foreground_pid(window)
+        if pid is None:
+            return None, None
+        path = os.path.join(os.path.expanduser("~"), ".claude", "sessions", f"{pid}.json")
+        cached = getattr(window, "_astro_claude_cache", None)
+        if cached is not None and cached[0] == pid and cached[1] == path:
+            try:
+                st = os.lstat(path)
+                if stat.S_ISREG(st.st_mode) and (st.st_ino, st.st_mtime_ns, st.st_size) == cached[2]:
+                    return cached[3], cached[4]
+            except OSError:
+                pass
+        parsed = _read_claude_session(path)
+        if parsed is None:
+            return None, None
+        stat_key, title, source = parsed
+        try:
+            window._astro_claude_cache = (pid, path, stat_key, title, source)
+        except AttributeError:
+            pass
+        return title, source
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None, None
 
 
 def _read_agy_annotation(path: str) -> tuple[tuple[int, int, int], str | None] | None:
@@ -245,7 +497,7 @@ def _read_agy_annotation(path: str) -> tuple[tuple[int, int, int], str | None] |
     return (st.st_ino, st.st_mtime_ns, st.st_size), title
 
 
-def _agy_session_title(window: Any) -> str | None:
+def _agy_session_title(window: Any, pid: int | None = None) -> str | None:
     """Read only the title annotation for this process's held session lock.
 
     agy keeps /rename in a protobuf-text annotation without updating OSC titles.
@@ -256,7 +508,9 @@ def _agy_session_title(window: Any) -> str | None:
     import stat
 
     try:
-        pgrp = os.tcgetpgrp(window.child.child_fd)
+        pgrp = pid if pid is not None else _foreground_pid(window)
+        if pgrp is None:
+            return None
         cached = getattr(window, "_astro_agy_cache", None)
         if cached is not None and cached[0] == pgrp:
             try:
@@ -314,13 +568,13 @@ def _scan_agents(boss: Any, state: dict[str, Any]) -> set[int]:
                 cached = cache.get(window.id)
                 if cached is None:
                     continue
-                agent = _detect_agent(window)
+                agent = _detect_agent(window, state)
                 if cached[2] != agent or _session_name(window) != state.get("sessions", {}).get(window.id, ""):
                     # The session name arrives as a user variable after the first draw.
                     del cache[window.id]
                     changed.add(window.id)
-                elif agent == "agy":
-                    # /rename changes the annotation, not the terminal title.
+                elif agent in ("agy", "claude"):
+                    # /rename changes the annotation or session file, not the terminal title.
                     del cache[window.id]
                     if _agent_title(window, cached[1], state, _detected=agent)[1] != cached[3]:
                         changed.add(window.id)
@@ -414,15 +668,18 @@ def draw_window_title(data: Any) -> str:
         if group:
             # Name the group in the title too, so it stays visible in narrow panes.
             segments.append((f"\u25cf{group} ", _group_sgr(group)))
+        session = state.setdefault("sessions", {})[window.id] = _session_name(window)
+        if session:
+            if _is_generated_session(session) or (title and session.lower() == title.lower()):
+                segments.append((_SESSION_GLYPH + (" " if (agent is not None or title) else ""), "\x1b[22;2;39m"))
+            else:
+                segments.append((f"{_SESSION_GLYPH} {session}", "\x1b[22;2;39m"))
+                if agent is not None or title:
+                    segments.append((" \u00b7 ", "\x1b[2m"))
         if agent is not None:
             glyph, name, color = _AGENTS[agent]
             segments.append((f"{glyph} {name}", _color_sgr(color, bold=True)))
-        session = state.setdefault("sessions", {})[window.id] = _session_name(window)
-        if session:
-            if agent is not None:
-                segments.append((" \u00b7 ", "\x1b[2m"))
-            segments.append((f"{_SESSION_GLYPH} {session}", "\x1b[22;2;39m"))
-        if (agent is not None or session) and title:
+        if agent is not None and title:
             segments.append((" \u00b7 ", "\x1b[2m"))
         if title:
             segments.append((title, "\x1b[22;39m"))

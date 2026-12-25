@@ -127,7 +127,8 @@ without restarting the terminal.
 - `agy` panes show their session's `/rename` title. Astro reads only the regular
   title annotation file associated with that process's open presence lock;
   renames refresh within two seconds, including when several sessions share a
-  directory.
+  directory. Claude Code panes resolve their session title from
+  `~/.claude/sessions/<pid>.json`, including inside local `shpool` sessions.
 - A red dot marks a pane whose program rang the bell (an agent finished or
   waits for input); `•` marks background output since the pane last had focus.
 
@@ -171,9 +172,13 @@ without restarting the terminal.
   the screen restored; picking up a session shown elsewhere takes it over.
   Sessions live on the machine named in `astro_session_host` next to
   `kitty.conf` (an ssh destination such as `base`), or on this machine, so a
-  laptop and the workstation see the same sessions. The pane header shows the
-  session name after ↻ and the agent CLI running in it. Without shpool and
-  without a session host, terminals stay plain login shells; `env
+  laptop and the workstation see the same sessions. The pane header marks
+  persistent sessions with `↻`, hides auto-generated placeholder IDs such as
+  `home-0bd9`, shows explicit custom session names, and resolves local `shpool`
+  foreground agents and titles (`claude`, `agy`, `codex`, `hermes`).
+  `astro-session list` and `pick` show those real display names too, and
+  `astro-session attach` accepts a session ID or unique display name. Without
+  shpool and without a session host, terminals stay plain login shells; `env
   ASTRO_SESSIONS=off` in `kitty.conf` keeps them plain. See
   [Persistent sessions](#persistent-sessions) for the one-time setup;
   `config/astro_sessions.conf` with `astro_sessions.py` can be included from a

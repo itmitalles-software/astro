@@ -23,18 +23,29 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 AGENTS = ('claude', 'codex', 'hermes', 'agy')
+SHELL_COMMS = ('bash', 'sh', 'zsh', 'fish', 'dash', 'login')
+_GENERATED_NAME = re.compile(r'.+-(?:[0-9a-f]{4}|[0-9]+)')
+_BAD_TITLE_CHARS = re.compile(r'[\x00-\x1f\x7f-\x9f]')
+_UUID = re.compile(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}', re.I)
 TEXT = {
     'de': {
         'missing': 'astro-session: shpool fehlt. Installieren: cargo install shpool '
                    '(siehe Astro-README, Abschnitt "Persistente Sessions").',
         'unreachable': 'astro-session: der shpool-Dienst antwortet nicht: {error}',
+        'inotify': 'astro-session: das inotify-Limit (fs.inotify.max_user_instances) ist erschöpft.\n'
+                   'Dauerhaft erhöhen mit:\n'
+                   "  printf 'fs.inotify.max_user_instances = 2048\\n' | "
+                   'sudo tee /etc/sysctl.d/99-inotify.conf >/dev/null && '
+                   'sudo sysctl -p /etc/sysctl.d/99-inotify.conf',
         'unknown': 'astro-session: keine Session "{name}".',
+        'ambiguous': 'astro-session: mehrdeutiger Name "{name}" ({matches}). Bitte Nummer oder Session-ID nutzen.',
         'none': 'Keine laufenden Sessions auf {host}.',
         'header': 'Sessions auf {host}:',
         'attached': 'verbunden',
@@ -47,7 +58,13 @@ TEXT = {
         'missing': 'astro-session: shpool is missing. Install it with: cargo install shpool '
                    '(see the Astro README, "Persistent sessions").',
         'unreachable': 'astro-session: the shpool service does not answer: {error}',
+        'inotify': 'astro-session: the inotify limit (fs.inotify.max_user_instances) is exhausted.\n'
+                   'Raise it permanently with:\n'
+                   "  printf 'fs.inotify.max_user_instances = 2048\\n' | "
+                   'sudo tee /etc/sysctl.d/99-inotify.conf >/dev/null && '
+                   'sudo sysctl -p /etc/sysctl.d/99-inotify.conf',
         'unknown': 'astro-session: no session "{name}".',
+        'ambiguous': 'astro-session: ambiguous name "{name}" ({matches}). Please use a number or session ID.',
         'none': 'No running sessions on {host}.',
         'header': 'Sessions on {host}:',
         'attached': 'attached',
@@ -97,28 +114,143 @@ def sessions() -> list[dict]:
     except subprocess.TimeoutExpired as error:
         sys.exit(text('unreachable', error=str(error)))
     if result.returncode != 0:
-        sys.exit(text('unreachable', error=(result.stderr or result.stdout).strip()))
+        error = (result.stderr or result.stdout).strip()
+        lower = error.lower()
+        if ('too many open files' in lower or 'os error 24' in lower) and ('notify' in lower or 'watcher' in lower):
+            sys.exit(text('inotify'))
+        sys.exit(text('unreachable', error=error))
     return json.loads(result.stdout).get('sessions', [])
+
+
+def _clean_title(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    return _BAD_TITLE_CHARS.sub('', value).strip() or None
+
+
+def is_generated_name(name: str) -> bool:
+    """True for auto-generated shpool placeholder IDs such as home-0bd9 or home-1."""
+    return bool(name and _GENERATED_NAME.fullmatch(name))
+
+
+def _read_regular_file(path: str, limit: int) -> str | None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, encoding='utf-8', errors='replace') as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return None
+            return handle.read(limit)
+    except OSError:
+        return None
+
+
+def claude_session_title(pid: int) -> str | None:
+    """Read Claude Code's session name from ~/.claude/sessions/<pid>.json."""
+    path = Path.home() / '.claude' / 'sessions' / f'{pid}.json'
+    raw = _read_regular_file(str(path), 65536)
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    return _clean_title(data.get('name')) if isinstance(data, dict) else None
+
+
+def agy_session_title(pid: int) -> str | None:
+    """Read agy's /rename title from the annotation matching its open presence lock."""
+    try:
+        with os.scandir(f'/proc/{pid}/fd') as descriptors:
+            for entry in descriptors:
+                try:
+                    lock = os.readlink(entry.path)
+                except OSError:
+                    continue
+                if not lock.startswith('/') or not lock.endswith('.lock'):
+                    continue
+                directory, filename = os.path.split(lock)
+                root, directory = os.path.split(directory)
+                session_id, suffix = os.path.splitext(filename)
+                if (directory != 'presence' or suffix != '.lock'
+                        or not _UUID.fullmatch(session_id)
+                        or os.path.basename(root) != 'antigravity-cli'):
+                    continue
+                annotation = _read_regular_file(os.path.join(root, 'annotations', session_id + '.pbtxt'), 16384)
+                if not annotation:
+                    continue
+                match = re.search(r'^\s*title\s*:\s*("(?:[^"\\]|\\.)*")', annotation, re.M)
+                if match:
+                    try:
+                        title = _clean_title(json.loads(match[1]))
+                    except ValueError:
+                        continue
+                    if title:
+                        return title
+    except OSError:
+        return None
+    return None
+
+
+def foreground_info(shell_pid: int | None) -> tuple[int | None, str | None, str | None, str | None]:
+    """Return (fg_pid, comm, agent, cwd) for the session's foreground process."""
+    if not shell_pid:
+        return None, None, None, None
+    try:
+        # Field 8 of stat (after the parenthesised command name) is the tty's
+        # foreground process group.
+        stat_text = Path(f'/proc/{shell_pid}/stat').read_text()
+        group = int(stat_text.rsplit(')', 1)[1].split()[5])
+        pid = group if group > 0 else shell_pid
+        comm = Path(f'/proc/{pid}/comm').read_text().strip()
+        cwd = os.readlink(f'/proc/{pid}/cwd')
+    except (OSError, ValueError, IndexError):
+        return None, None, None, None
+    home = str(Path.home())
+    if cwd == home or cwd.startswith(home + '/'):
+        cwd = '~' + cwd[len(home):]
+    return pid, comm, (comm if comm in AGENTS else None), cwd
 
 
 def foreground(shell_pid: int | None) -> tuple[str | None, str | None]:
     """Return the agent CLI in the session's foreground and its directory."""
-    if not shell_pid:
-        return None, None
-    try:
-        # Field 8 of stat (after the parenthesised command name) is the tty's
-        # foreground process group.
-        stat = Path(f'/proc/{shell_pid}/stat').read_text()
-        group = int(stat.rsplit(')', 1)[1].split()[5])
-        pid = group if group > 0 else shell_pid
-        name = Path(f'/proc/{pid}/comm').read_text().strip()
-        cwd = os.readlink(f'/proc/{pid}/cwd')
-    except (OSError, ValueError, IndexError):
-        return None, None
-    home = str(Path.home())
-    if cwd == home or cwd.startswith(home + '/'):
-        cwd = '~' + cwd[len(home):]
-    return (name if name in AGENTS else None), cwd
+    _, _, agent, cwd = foreground_info(shell_pid)
+    return agent, cwd
+
+
+def session_display_name(
+    name: str,
+    shell_pid: int | None,
+    agent: str | None = None,
+    cwd: str | None = None,
+    comm: str | None = None,
+    fg_pid: int | None = None,
+) -> str:
+    """Resolve a human-readable display name for a persistent session."""
+    if fg_pid is None and comm is None and shell_pid:
+        fg_pid, comm, fg_agent, fg_cwd = foreground_info(shell_pid)
+        if agent is None:
+            agent = fg_agent
+        if cwd is None:
+            cwd = fg_cwd
+    agent_title = None
+    if agent == 'claude' and fg_pid:
+        agent_title = claude_session_title(fg_pid)
+    elif agent == 'agy' and fg_pid:
+        agent_title = agy_session_title(fg_pid)
+    if agent_title:
+        if not is_generated_name(name) and name.lower() != agent_title.lower():
+            return f'{name} · {agent_title}'
+        return agent_title
+    if not is_generated_name(name):
+        return name
+    if comm and comm not in SHELL_COMMS and comm not in AGENTS:
+        return comm
+    if cwd:
+        return '~' if cwd == '~' else Path(cwd).name
+    return name
 
 
 def set_user_var(name: str, value: str | None) -> None:
@@ -198,22 +330,48 @@ def command_prune(hours: float, dry_run: bool) -> None:
             subprocess.run([shpool(), 'kill', name], check=False)
 
 
+def _display_for_session(session: dict) -> tuple[str, str | None, str | None]:
+    shell_pid = session.get('shell_pid')
+    fg_pid, comm, agent, cwd = foreground_info(shell_pid)
+    display = session_display_name(session['name'], shell_pid, agent, cwd, comm, fg_pid)
+    return display, agent, cwd
+
+
 def command_attach(name: str) -> None:
-    found = next((session for session in sessions() if session['name'] == name), None)
-    if found is None:
+    all_sessions = sessions()
+    found = next((session for session in all_sessions if session['name'] == name), None)
+    if found is not None:
+        agent, cwd = foreground(found.get('shell_pid'))
+        display = session_display_name(found['name'], found.get('shell_pid'), agent, cwd)
+        attach(found['name'], agent, ['--force'], display or cwd)
+        return
+    resolved = [(session, *_display_for_session(session)) for session in all_sessions]
+    matches = [item for item in resolved if item[1] == name]
+    if not matches:
+        lower = name.lower()
+        matches = [item for item in resolved if item[1].lower() == lower]
+    if not matches:
         sys.exit(text('unknown', name=name))
-    agent, cwd = foreground(found.get('shell_pid'))
-    attach(name, agent, ['--force'], cwd)
+    if len(matches) > 1:
+        sys.exit(text('ambiguous', name=name, matches=', '.join(item[0]['name'] for item in matches)))
+    found, display, agent, cwd = matches[0]
+    attach(found['name'], agent, ['--force'], display or cwd)
 
 
-def rows() -> list[tuple[str, str, str, str, str]]:
+def rows() -> list[tuple[str, str, str, str, str, str]]:
     listed = []
     for session in sorted(sessions(), key=lambda item: item.get('started_at_unix_ms', 0)):
-        agent, cwd = foreground(session.get('shell_pid'))
+        display, agent, cwd = _display_for_session(session)
         attached = str(session.get('status', '')).lower() == 'attached'
         started = time.strftime('%d.%m. %H:%M', time.localtime(session.get('started_at_unix_ms', 0) / 1000))
-        listed.append((session['name'], 'attached' if attached else 'detached', agent or '', cwd or '', started))
+        listed.append((session['name'], 'attached' if attached else 'detached', agent or '', cwd or '', started, display))
     return listed
+
+
+def _display_width(listed: list[tuple]) -> int:
+    cols = shutil.get_terminal_size((100, 24)).columns
+    longest = max((len(row[5] if len(row) > 5 else row[0]) for row in listed), default=16)
+    return min(max(16, longest), 38, max(16, cols - 42))
 
 
 def command_list(tsv: bool) -> None:
@@ -226,23 +384,30 @@ def command_list(tsv: bool) -> None:
     if not listed:
         print(text('none', host=host))
         return
+    width = _display_width(listed)
     print(text('header', host=host))
     for index, row in enumerate(listed, 1):
-        print(format_row(index, row))
+        print(format_row(index, row, width))
 
 
-def format_row(index: int, row: tuple[str, str, str, str, str]) -> str:
-    name, status, agent, cwd, started = row
+def format_row(index: int, row: tuple, width: int = 28) -> str:
+    if len(row) >= 6:
+        _, status, agent, cwd, started, display = row[:6]
+    else:
+        display, status, agent, cwd, started = row
+    if len(display) > width:
+        display = display[:max(1, width - 1)] + '…'
     status = text('attached' if status == 'attached' else 'detached')
-    return f'  {index:>2}  {name:<20} {status:<10} {agent or "-":<7} {started}  {cwd}'
+    return f'  {index:>2}  {display:<{width}} {status:<10} {agent or "-":<7} {started}  {cwd}'
 
 
 def command_pick() -> None:
     listed = rows()
     host = os.uname().nodename
     print(text('header' if listed else 'none', host=host))
+    width = _display_width(listed)
     for index, row in enumerate(listed, 1):
-        print(format_row(index, row))
+        print(format_row(index, row, width))
     print()
     while True:
         try:
