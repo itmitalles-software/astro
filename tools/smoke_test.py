@@ -78,6 +78,7 @@ def main():
                 assert released['pointer_released']
                 def inspect():return json.loads(remote('kitten','--match',f'id:{first}',str(inspector)))
                 baseline=inspect();assert 'codex_below' not in baseline['buttons']
+                assert baseline['title_bar_rows']==2,baseline
                 original_pids={w['id']:w['pid'] for w in baseline['windows']}
                 xid=json.loads(remote('ls'))[0]['platform_window_id']
                 lib=C.CDLL('libX11.so.6');xt=C.CDLL('libXtst.so.6')
@@ -126,7 +127,30 @@ def main():
                         assert abs(added['bottom']-source['bottom'])<=20
                         assert added['bottom']-added['top']<max(w['bottom'] for w in after['windows'])*.8
                 click('add_right',True);click('add_below',True);click('add_right',False)
-                print(json.dumps({'private_xvfb':True,'stale_xid_safe':True,'legacy_backend_released':True,'real_mouse_clicks':True,'shift_release_preserved':True,'full_span_layouts':True,'cwd_preserved':True,'existing_pids_preserved':True,'reload_preserved_panes':True},indent=2))
+                # Row-1 button click (zoom) toggles splits <-> stack.
+                def click_action(action):
+                    point=inspect()['buttons'][action]
+                    xt.XTestFakeMotionEvent(display_handle,0,ox.value+round(point['x']),oy.value+round(point['y']),0)
+                    xt.XTestFakeButtonEvent(display_handle,1,1,0)
+                    xt.XTestFakeButtonEvent(display_handle,1,0,0);lib.XSync(display_handle,0)
+                assert inspect()['buttons']['zoom']['row']==1
+                click_action('zoom')
+                wait_for(lambda:inspect()['layout']=='stack')
+                click_action('zoom')
+                wait_for(lambda:inspect()['layout']=='splits')
+                # Alt+Space toggles splits <-> stack.
+                alt=lib.XKeysymToKeycode(display_handle,lib.XStringToKeysym(b'Alt_L'))
+                space=lib.XKeysymToKeycode(display_handle,lib.XStringToKeysym(b'space'))
+                def press_alt_space():
+                    xt.XTestFakeKeyEvent(display_handle,alt,1,0)
+                    xt.XTestFakeKeyEvent(display_handle,space,1,0)
+                    xt.XTestFakeKeyEvent(display_handle,space,0,0)
+                    xt.XTestFakeKeyEvent(display_handle,alt,0,0);lib.XSync(display_handle,0)
+                press_alt_space()
+                wait_for(lambda:inspect()['layout']=='stack')
+                press_alt_space()
+                wait_for(lambda:inspect()['layout']=='splits')
+                print(json.dumps({'private_xvfb':True,'stale_xid_safe':True,'legacy_backend_released':True,'real_mouse_clicks':True,'shift_release_preserved':True,'full_span_layouts':True,'cwd_preserved':True,'existing_pids_preserved':True,'reload_preserved_panes':True,'two_row_title_bar':True,'row1_zoom_click':True,'alt_space_toggle':True},indent=2))
             except Exception:
                 log.flush();print((folder/'log').read_text());raise
             finally:

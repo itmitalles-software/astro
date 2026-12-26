@@ -47,12 +47,20 @@ def handle_result(args, answer, target_window_id, boss):
     bar=window._title_bar_screen
     size=fdt.get_os_window_size(window.os_window_id)
     scale=size['framebuffer_width']/size['width']
-    controls={name:{'x':(bar.geometry.left+(start+end)*bar.cell_width/2)/scale,
-                    'y':(bar.geometry.top+bar.geometry.bottom)/2/scale}
-              for name,start,end,label in state['cells'].get(window.id,[])}
+    nrows=max(1,int(getattr(bar.screen,'lines',1) or 1))
+    row_height=(bar.geometry.bottom-bar.geometry.top)/nrows
+    controls={}
+    for entry in state['cells'].get(window.id,[]):
+        name,start,end=entry[0],entry[1],entry[2]
+        row=int(entry[4]) if len(entry)>=5 else 0
+        controls[name]={'x':(bar.geometry.left+(start+end)*bar.cell_width/2)/scale,
+                        'y':(bar.geometry.top+(row+0.5)*row_height)/scale,
+                        'row':row}
     windows=[{'id':w.id,'pid':w.child.pid,'cwd':w.cwd_of_child,
               'left':w.geometry.left,'top':w.geometry.top,
               'right':w.geometry.right,'bottom':w.geometry.bottom}
              for w in tab.windows]
-    return json.dumps({'root':tab.current_layout.pairs_root.serialize(),
-                       'buttons':controls,'windows':windows,'source':window.id})
+    pairs_root=getattr(tab.current_layout,'pairs_root',None)
+    return json.dumps({'root':pairs_root.serialize() if pairs_root is not None else None,
+                       'buttons':controls,'windows':windows,'source':window.id,
+                       'title_bar_rows':nrows,'layout':tab.current_layout.name})

@@ -333,6 +333,116 @@ class SplitControlsTests(unittest.TestCase):
         self.assertTrue(rendered.startswith('↻ Main Ops · ~'), rendered)
         self.assertNotIn('home-0bd9', rendered)
 
+    def test_alt_space_zoom_binding_keeps_ctrl_shift_z(self):
+        config = (Path(__file__).resolve().parents[1] / 'config/kitty.conf').read_text(encoding='utf-8')
+        self.assertIn('map alt+space toggle_layout stack', config)
+        self.assertIn('map ctrl+shift+z toggle_layout stack', config)
+
+    def test_two_row_button_cells_folding_expanded_and_overflow(self):
+        wide = SimpleNamespace(screen=SimpleNamespace(columns=100, lines=2),
+                               geometry=SimpleNamespace(left=0, right=800, top=0, bottom=36), cell_width=8)
+        cells = bar._button_cells(wide, is_zoomed=True, title_width=20, expanded=False)
+        row0 = [c for c in cells if c[4] == 0]
+        row1 = [c for c in cells if c[4] == 1]
+        self.assertEqual([c[0] for c in row0], ['add_right', 'add_below', 'group', 'equal_width', 'equal_height'])
+        self.assertEqual([c[0] for c in row1], ['copy', 'copy_command', 'shortcuts', 'zoom', 'close'])
+        self.assertEqual(row0[-1][2], 99)
+        self.assertEqual(row1[-1][2], 99)
+        self.assertTrue(row1[3][3].startswith('\ue905'))
+
+        narrow = SimpleNamespace(screen=SimpleNamespace(columns=24, lines=2),
+                                 geometry=SimpleNamespace(left=0, right=192, top=0, bottom=36), cell_width=8)
+        folded = bar._button_cells(narrow, title_width=14, expanded=False)
+        self.assertEqual([(c[0], c[4]) for c in folded], [('expand', 0), ('close', 1)])
+        self.assertEqual(folded[0][2], 23)
+        self.assertEqual(folded[1][2], 23)
+
+        expanded = bar._button_cells(narrow, title_width=14, expanded=True)
+        exp_row1 = [c for c in expanded if c[4] == 1]
+        self.assertEqual(exp_row1[0][0], 'collapse')
+        self.assertEqual(exp_row1[-1][0], 'close')
+        self.assertTrue(all(0 <= c[1] < c[2] <= 23 for c in expanded))
+
+        tiny = SimpleNamespace(screen=SimpleNamespace(columns=3, lines=2),
+                               geometry=SimpleNamespace(left=0, right=24, top=0, bottom=36), cell_width=8)
+        tiny_cells = bar._button_cells(tiny, title_width=10, expanded=True)
+        self.assertTrue(any(c[0] == 'close' for c in tiny_cells))
+        self.assertTrue(all(0 <= c[1] < c[2] <= 3 for c in tiny_cells))
+
+    def test_row_aware_control_at_distinguishes_row0_and_row1(self):
+        title_bar = SimpleNamespace(
+            screen=SimpleNamespace(columns=40, lines=2),
+            geometry=SimpleNamespace(left=10, right=330, top=4, bottom=40),
+            cell_width=8,
+        )
+        window = SimpleNamespace(id=7)
+        state = {'cells': {7: [('add_right', 30, 33, '\ue906\ue900 ', 0), ('copy', 30, 32, '\ue902 ', 1)]}}
+        boss = SimpleNamespace(**{bar._STATE_ATTR: state})
+        with patch.object(bar.fdt, 'get_boss', return_value=boss):
+            self.assertEqual(bar._control_at(window, title_bar, 10 + 30.5 * 8, 12), 'add_right')
+            self.assertEqual(bar._control_at(window, title_bar, 10 + 30.5 * 8, 30), 'copy')
+            self.assertIsNone(bar._control_at(window, title_bar, 10 + 30.5 * 8, 41))
+
+    def test_render_two_row_screen_sets_scale2_title_buttons_and_wrapped_tooltip(self):
+        screen = bar.fdt.Screen(None, 2, 60, 0, 10, 20)
+        plan = {
+            'scale': 2,
+            'title_segments': [('✻ Claude', '\x1b[1;39m'), (' · Ops', '\x1b[22;39m')],
+            'cells': [
+                ('add_right', 43, 46, '\ue906\ue900 ', 0),
+                ('close', 57, 59, '\ue904 ', 1),
+            ],
+            'group': None,
+        }
+        bar._render_two_row_screen(screen, plan)
+        self.assertEqual(screen.cpu_cells(0, 0)['mcd']['scale'], 2)
+        self.assertEqual(screen.cpu_cells(0, 0)['text'], '✻')
+        self.assertEqual(screen.cpu_cells(0, 43)['text'], '\ue906')
+        self.assertEqual(screen.cpu_cells(1, 57)['text'], '\ue904')
+
+        tooltip_lines = bar._wrap_plain_lines('Befehl + Ausgabe · Shift: nur Ausgabe', 20, 2)
+        self.assertEqual(len(tooltip_lines), 2)
+        self.assertTrue(all(bar.fdt.wcswidth(line) <= 20 for line in tooltip_lines))
+        bar._render_two_row_screen(screen, {
+            'scale': 1,
+            'lines': tooltip_lines,
+            'cells': [('close', 57, 59, '\ue904 ', 1)],
+            'group': None,
+        })
+        self.assertIsNone(screen.cpu_cells(0, 0)['mcd'])
+        self.assertTrue(str(screen.line(0)).startswith(tooltip_lines[0]))
+        self.assertTrue(str(screen.line(1)).startswith(tooltip_lines[1]))
+
+    def test_install_title_bar_hooks_is_idempotent_and_preserves_one_row_fallback(self):
+        from kitty import window as kitty_window
+        from kitty import window_title_bar as kitty_wtb
+        from kitty import tabs as kitty_tabs
+
+        bar._install_title_bar_hooks()
+        orig_set_geom = kitty_window.Window._astro_orig_set_geometry
+        orig_layout = kitty_wtb.WindowTitleBarScreen._astro_orig_layout
+        orig_render = kitty_wtb.WindowTitleBarScreen._astro_orig_render
+        orig_ptr = kitty_tabs.TabManager._astro_orig_pointer_in_title_bar_of
+
+        # Re-installing must keep the unpatched originals intact.
+        bar._install_title_bar_hooks()
+        self.assertIs(kitty_window.Window._astro_orig_set_geometry, orig_set_geom)
+        self.assertIs(kitty_wtb.WindowTitleBarScreen._astro_orig_layout, orig_layout)
+        self.assertIs(kitty_wtb.WindowTitleBarScreen._astro_orig_render, orig_render)
+        self.assertIs(kitty_tabs.TabManager._astro_orig_pointer_in_title_bar_of, orig_ptr)
+
+        # When ynum <= 2, patched set_geometry delegates directly to the original method.
+        from unittest.mock import Mock
+        fake_win = SimpleNamespace(destroyed=False, show_title_bar=True)
+        tiny_geom = SimpleNamespace(ynum=2)
+        mock_orig = Mock()
+        with patch.object(kitty_window.Window, '_astro_orig_set_geometry', mock_orig):
+            bar._install_title_bar_hooks()
+            kitty_window.Window.set_geometry(fake_win, tiny_geom)
+        mock_orig.assert_called_once_with(fake_win, tiny_geom)
+        kitty_window.Window._astro_orig_set_geometry = orig_set_geom
+        bar._install_title_bar_hooks()
+
 
 if __name__ == '__main__':
     unittest.main()

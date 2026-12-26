@@ -86,8 +86,21 @@ source ~/.config/kitty/astro_prompt.bash
 | copy | `Ctrl+Shift+C` | Copy the selection |
 | `>_` | `Ctrl+Alt+O` (`+Shift`: output only) | Copy the last shell command with its output (or `Ctrl+Alt+Shift+O` for output only) |
 | keyboard | `Ctrl+Alt+/` | Show kitty's keyboard shortcuts in a separate tab |
-| zoom | `Ctrl+Shift+Z` | Zoom the pane (stack layout) and back |
+| zoom | `Alt+Space` / `Ctrl+Shift+Z` | Zoom the pane (stack layout) and back |
 | `✕` | `Ctrl+Shift+W` | Close the pane (asks when a job is running) |
+
+Note: on GNOME desktops, `<Alt>space` is bound by default to the window menu
+(`org.gnome.desktop.wm.keybindings activate-window-menu`), which intercepts
+`Alt+Space` before kitty receives it. Run
+`gsettings set org.gnome.desktop.wm.keybindings activate-window-menu "[]"`
+to let `Alt+Space` reach Astro directly.
+
+Each pane uses a two-row title bar: the pane title renders at double size
+(OSC 66 `s=2`) on the left, while the controls sit in two stacked rows at their
+normal size on the right (layout buttons on row 1, pane actions on row 2).
+Hover hints and short status notices wrap cleanly across both rows at normal
+size. Narrow panes fall back to `‹` (row 1) above `✕` (row 2), and panes with
+only two terminal rows keep the original single-row title bar.
 
 Additional keyboard shortcuts:
 
