@@ -34,7 +34,6 @@ _PROC = _load_sibling("astro_proc.py", "astro_proc")
 _LAYOUT = _load_sibling("astro_layout.py", "astro_layout")
 
 _STATE_ATTR = "_kitty_pane_buttons_state_v1"
-_TITLE_BAR_ROWS = 2
 _BUTTON_RIGHT_MARGIN_CELLS = 1
 _BAD_TITLE_CHARS = _META.BAD_TITLE_CHARS
 _PROMPT_MARKER = re.compile(r"\x1b\]133;([AC])([^\x1b\x07]*)(?:\x1b\\|\x07)")
@@ -111,172 +110,6 @@ def _report_failure(error: Exception) -> None:
         print(message, file=sys.stderr)
 
 
-def _unpack_cell(entry: tuple[Any, ...]) -> tuple[str, int, int, str, int]:
-    if len(entry) >= 5:
-        return entry[0], entry[1], entry[2], entry[3], int(entry[4])
-    return entry[0], entry[1], entry[2], entry[3], 0
-
-
-def _available_rows(bar: Any) -> int:
-    return max(1, int(getattr(bar.screen, "lines", 1) or 1))
-
-
-def _render_two_row_screen(screen: Any, plan: dict[str, Any]) -> None:
-    screen.cursor.x = 0
-    screen.cursor.y = 0
-    screen.erase_in_display(2, False)
-    chunks: list[str] = []
-    if plan.get("scale") == 2:
-        title_segments = plan.get("title_segments", ())
-        if title_segments:
-            chunks.append("\x1b[1;1H")
-            for text, sgr in title_segments:
-                safe = _BAD_TITLE_CHARS.sub("", text)
-                if safe:
-                    chunks.append(f"{sgr}\x1b]66;s=2;{safe}\x1b\\\x1b[22;23;39m")
-    else:
-        for row_idx, line in enumerate(plan.get("lines", ())[:_TITLE_BAR_ROWS]):
-            safe = _BAD_TITLE_CHARS.sub("", line)
-            if safe:
-                chunks.append(f"\x1b[{row_idx + 1};1H\x1b[22;3;39m{safe}\x1b[22;23;39m")
-    group = plan.get("group")
-    for entry in plan.get("cells", ()):
-        action, start, _end, label, row_idx = _unpack_cell(entry)
-        if row_idx < 0 or row_idx >= _TITLE_BAR_ROWS:
-            continue
-        sgr = _group_sgr(group) if action == "group" else "\x1b[22;39m"
-        chunks.append(f"\x1b[{row_idx + 1};{start + 1}H{sgr}{label}\x1b[22;23;39m")
-    if not chunks:
-        return
-    raw = "".join(chunks).encode("utf-8")
-    buf = screen.test_create_write_buffer()
-    if len(raw) > len(buf):
-        return
-    screen.test_commit_write_buffer(raw, buf)
-    screen.test_parse_written_data()
-
-
-def _install_title_bar_hooks() -> None:
-    import weakref
-    from kitty import tabs as kitty_tabs
-    from kitty import types as kitty_types
-    from kitty import window as kitty_window
-    from kitty import window_title_bar as kitty_wtb
-
-    window_cls = kitty_window.Window
-    bar_cls = kitty_wtb.WindowTitleBarScreen
-    tab_mgr_cls = kitty_tabs.TabManager
-
-    if not hasattr(window_cls, "_astro_orig_set_geometry"):
-        window_cls._astro_orig_set_geometry = window_cls.set_geometry
-    if not hasattr(bar_cls, "_astro_orig_layout"):
-        bar_cls._astro_orig_layout = bar_cls.layout
-    if not hasattr(bar_cls, "_astro_orig_render"):
-        bar_cls._astro_orig_render = bar_cls.render
-    if not hasattr(tab_mgr_cls, "_astro_orig_pointer_in_title_bar_of"):
-        tab_mgr_cls._astro_orig_pointer_in_title_bar_of = tab_mgr_cls._pointer_in_title_bar_of
-
-    orig_set_geometry = window_cls._astro_orig_set_geometry
-    orig_render = bar_cls._astro_orig_render
-    orig_pointer_in_tb = tab_mgr_cls._astro_orig_pointer_in_title_bar_of
-
-    def _patched_layout(self: Any, geometry: Any) -> None:
-        ncells = max(4, (geometry.right - geometry.left) // self.cell_width)
-        nrows = max(1, int(getattr(geometry, "ynum", 1) or 1))
-        self.screen.resize(nrows, ncells)
-        self.geometry = geometry
-
-    def _patched_set_geometry(self: Any, new_geometry: Any) -> None:
-        if self.destroyed:
-            return
-        if not (self.show_title_bar and new_geometry.ynum > _TITLE_BAR_ROWS):
-            orig_set_geometry(self, new_geometry)
-            return
-        opts = fdt.get_options()
-        render_ynum = new_geometry.ynum - _TITLE_BAR_ROWS
-        cell_width, cell_height = fdt.cell_size_for_window(self.os_window_id)
-        tb_height = _TITLE_BAR_ROWS * cell_height
-        if opts.window_title_bar == "top":
-            render_top = new_geometry.top + tb_height
-            render_bottom = new_geometry.bottom
-            tb_top = new_geometry.top
-            tb_bottom = render_top
-        else:
-            render_top = new_geometry.top
-            render_bottom = new_geometry.bottom - tb_height
-            tb_top = render_bottom
-            tb_bottom = new_geometry.bottom
-        if self.needs_layout or new_geometry.xnum != self.screen.columns or render_ynum != self.screen.lines:
-            self.screen.resize(max(0, render_ynum), max(0, new_geometry.xnum))
-            self.needs_layout = False
-            kitty_window.call_watchers(
-                weakref.ref(self), "on_resize",
-                {"old_geometry": self.geometry, "new_geometry": new_geometry},
-            )
-        current_pty_size = (
-            self.screen.lines,
-            self.screen.columns,
-            max(0, new_geometry.right - new_geometry.left),
-            max(0, render_bottom - render_top),
-        )
-        update_ime_position = False
-        if current_pty_size != self.last_reported_pty_size:
-            if self._pause_resize_notifications_to_child is None:
-                update_ime_position = self.resize_child(current_pty_size)
-            else:
-                self._pause_resize_notifications_to_child = current_pty_size
-        else:
-            fdt.mark_os_window_dirty(self.os_window_id)
-        self.geometry = g = new_geometry
-        fdt.set_window_render_data(
-            self.os_window_id, self.tab_id, self.id, self.screen,
-            g.left, render_top, g.right, render_bottom,
-            g.spaces.left, g.spaces.top, g.spaces.right, g.spaces.bottom,
-            g.compensatory.left, g.compensatory.top, g.compensatory.right, g.compensatory.bottom,
-        )
-        self.update_effective_padding()
-        if self._title_bar_screen is None:
-            self._title_bar_screen = bar_cls(self.os_window_id, cell_width, cell_height)
-        tb_geom = kitty_types.WindowGeometry(
-            left=g.left, top=tb_top, right=g.right, bottom=tb_bottom,
-            xnum=0, ynum=_TITLE_BAR_ROWS,
-        )
-        self._title_bar_screen.layout(tb_geom)
-        fdt.set_window_title_bar_render_data(
-            self.os_window_id, self.tab_id, self.id, self._title_bar_screen.screen,
-            tb_geom.left, tb_geom.top, tb_geom.right, tb_geom.bottom,
-        )
-        if update_ime_position:
-            fdt.update_ime_position_for_window(self.id, True)
-
-    def _patched_pointer_in_title_bar_of(self: Any, win: Any, y: float) -> bool:
-        if not win.show_title_bar:
-            return False
-        bar = getattr(win, "_title_bar_screen", None)
-        geom = getattr(bar, "geometry", None) if bar is not None else None
-        if geom is not None:
-            return geom.top <= y < geom.bottom
-        return orig_pointer_in_tb(self, win, y)
-
-    def _patched_render(self: Any, data: Any, progress_percent: str = "") -> Any:
-        result = orig_render(self, data, progress_percent)
-        if getattr(self.screen, "lines", 1) >= 2:
-            try:
-                boss = fdt.get_boss()
-                state = getattr(boss, _STATE_ATTR, None)
-                plan = state.get("render_plans", {}).pop(data.window_id, None) if state is not None else None
-                if plan is not None:
-                    _render_two_row_screen(self.screen, plan)
-            except Exception as error:
-                _report_failure(error)
-        return result
-
-    bar_cls.layout = _patched_layout
-    window_cls.set_geometry = _patched_set_geometry
-    tab_mgr_cls._pointer_in_title_bar_of = _patched_pointer_in_title_bar_of
-    bar_cls.render = _patched_render
-
-
 def _install(boss: Any) -> dict[str, Any]:
     for name in ("handle_window_title_bar_mouse", "set_active_window", "combine"):
         if not callable(getattr(boss, name, None)):
@@ -292,11 +125,9 @@ def _install(boss: Any) -> dict[str, Any]:
     state.setdefault("groups", {})
     state.setdefault("expanded", set())
     state.setdefault("cells", {})
-    state.setdefault("render_plans", {})
     state.setdefault("hover", None)
     state.setdefault("uploading", set())
     state.setdefault("notice", None)
-    _install_title_bar_hooks()
     current = boss.handle_window_title_bar_mouse
     if getattr(current, "__func__", None) is not _handle_title_bar_mouse:
         boss.handle_window_title_bar_mouse = MethodType(_handle_title_bar_mouse, boss)
@@ -445,68 +276,29 @@ def _scan_agents(boss: Any, state: dict[str, Any]) -> set[int]:
     )
 
 
-def _truncate_segments(segments: list[tuple[str, str]], columns: int) -> tuple[list[tuple[str, str]], int]:
-    """Truncate (text, sgr) segments to `columns` cells with a dim ellipsis."""
+def _styled(segments: list[tuple[str, str]], columns: int) -> tuple[str, int]:
+    """Join (text, sgr) segments, truncated to `columns` cells with an ellipsis."""
     if columns <= 0:
-        return [], 0
+        return "", 0
     plain = "".join(text for text, _ in segments)
     plain_width = fdt.wcswidth(plain)
     if plain_width <= columns:
-        return [(text, sgr) for text, sgr in segments if text], plain_width
+        parts = []
+        for text, sgr in segments:
+            if text:
+                parts.extend((sgr, text, "\x1b[22;23;39m"))
+        return "".join(parts), plain_width
     if columns == 1:
-        return [("\u2026", "\x1b[22;2;39m")], 1
+        return "\x1b[22;2;39m\u2026\x1b[22;23;39m", 1
     keep = fdt.truncate_point_for_length(plain, columns - 1)
-    result: list[tuple[str, str]] = []
-    used = 0
+    parts, used = [], 0
     for text, sgr in segments:
         piece = text[:max(0, keep - used)]
         used += len(text)
         if piece:
-            result.append((piece, sgr))
-    result.append(("\u2026", "\x1b[22;2;39m"))
-    return result, fdt.wcswidth(plain[:keep]) + 1
-
-
-def _styled(segments: list[tuple[str, str]], columns: int) -> tuple[str, int]:
-    """Join (text, sgr) segments, truncated to `columns` cells with an ellipsis."""
-    kept, width = _truncate_segments(segments, columns)
-    parts = []
-    for text, sgr in kept:
-        parts.extend((sgr, text, "\x1b[22;23;39m"))
-    return "".join(parts), width
-
-
-def _wrap_plain_lines(text: str, columns: int, max_lines: int = 2) -> list[str]:
-    """Wrap plain tooltip/notice text across up to `max_lines` rows at 1x scale."""
-    clean = _BAD_TITLE_CHARS.sub("", str(text)).strip()
-    if not clean or columns <= 0 or max_lines <= 0:
-        return []
-    lines: list[str] = []
-    remaining = clean
-    for idx in range(max_lines):
-        if not remaining:
-            break
-        if fdt.wcswidth(remaining) <= columns:
-            lines.append(remaining)
-            break
-        if idx == max_lines - 1:
-            if columns == 1:
-                lines.append("\u2026")
-            else:
-                keep = fdt.truncate_point_for_length(remaining, columns - 1)
-                lines.append(remaining[:keep].rstrip() + "\u2026")
-            break
-        cut = fdt.truncate_point_for_length(remaining, columns)
-        if cut <= 0:
-            cut = 1
-        space = remaining.rfind(" ", 0, cut + 1)
-        if space > 0:
-            lines.append(remaining[:space].rstrip())
-            remaining = remaining[space:].lstrip()
-        else:
-            lines.append(remaining[:cut])
-            remaining = remaining[cut:].lstrip()
-    return lines
+            parts.extend((sgr, piece, "\x1b[22;23;39m"))
+    parts.extend(("\x1b[22;2;39m\u2026", "\x1b[22;23;39m"))
+    return "".join(parts), fdt.wcswidth(plain[:keep]) + 1
 
 
 def _show_notice(boss: Any, window_id: int | None, text: str, seconds: float = 2.5) -> None:
@@ -533,87 +325,40 @@ def _tooltip(action: str, is_zoomed: bool, group: int | None) -> str:
 
 
 def _button_cells(bar: Any, is_zoomed: bool = False, title_width: int = 0,
-                  expanded: bool = False) -> list[tuple[Any, ...]]:
+                  expanded: bool = False) -> list[tuple[str, int, int, str]]:
     columns = _available_columns(bar)
     if columns < 1:
         return []
+    labels = [("add_right", "\ue906\ue900 "), ("add_below", "\ue906\ue901 "),
+              ("group", "\ue90a "),
+              ("equal_width", "\ue90b "), ("equal_height", "\ue90c "), ("copy", "\ue902 "),
+              ("copy_command", "\ue907 "), ("shortcuts", "\ue908 "),
+              ("zoom", ("\ue905" if is_zoomed else "\ue903") + " "), ("close", "\ue904 ")]
     right_margin = _BUTTON_RIGHT_MARGIN_CELLS if columns >= 6 else 0
     separator = " "
 
-    if _available_rows(bar) < 2:
-        labels = [("add_right", "\ue906\ue900 "), ("add_below", "\ue906\ue901 "),
-                  ("group", "\ue90a "),
-                  ("equal_width", "\ue90b "), ("equal_height", "\ue90c "), ("copy", "\ue902 "),
-                  ("copy_command", "\ue907 "), ("shortcuts", "\ue908 "),
-                  ("zoom", ("\ue905" if is_zoomed else "\ue903") + " "), ("close", "\ue904 ")]
+    def total_width() -> int:
+        return sum(fdt.wcswidth(label) for _, label in labels) + len(separator) * (len(labels) - 1)
 
-        def total_width() -> int:
-            return sum(fdt.wcswidth(label) for _, label in labels) + len(separator) * (len(labels) - 1)
-
-        keep = 0
-        if total_width() + 1 + title_width > columns - right_margin:
-            if expanded:
-                labels.insert(0, ("collapse", "\ue90e "))
-                keep = 1
-            else:
-                labels = [("expand", "\ue90d "), labels[-1]]
-        if total_width() > columns - right_margin:
-            separator = ""
-        if total_width() > columns - right_margin:
-            labels = [(action, label.rstrip()) for action, label in labels]
-        while len(labels) > keep and total_width() > columns - right_margin:
-            labels.pop(keep)
-        cursor = columns - right_margin - total_width()
-        cells: list[tuple[Any, ...]] = []
-        for action, label in labels:
-            end = cursor + fdt.wcswidth(label)
-            cells.append((action, cursor, end, label))
-            cursor = end + len(separator)
-        return cells
-
-    row0 = [("add_right", "\ue906\ue900 "), ("add_below", "\ue906\ue901 "),
-            ("group", "\ue90a "), ("equal_width", "\ue90b "), ("equal_height", "\ue90c ")]
-    row1 = [("copy", "\ue902 "), ("copy_command", "\ue907 "), ("shortcuts", "\ue908 "),
-            ("zoom", ("\ue905" if is_zoomed else "\ue903") + " "), ("close", "\ue904 ")]
-
-    def row_width(items: list[tuple[str, str]]) -> int:
-        if not items:
-            return 0
-        return sum(fdt.wcswidth(label) for _, label in items) + len(separator) * (len(items) - 1)
-
-    def max_width() -> int:
-        return max(row_width(row0), row_width(row1))
-
-    limit = columns - right_margin
-    if max_width() + 1 + title_width > limit:
+    keep = 0
+    if total_width() + 1 + title_width > columns - right_margin:
         if expanded:
-            row1.insert(0, ("collapse", "\ue90e "))
+            labels.insert(0, ("collapse", "\ue90e "))
+            keep = 1
         else:
-            row0 = [("expand", "\ue90d ")]
-            row1 = [("close", "\ue904 ")]
-    if max_width() > limit:
+            labels = [("expand", "\ue90d "), labels[-1]]
+    if total_width() > columns - right_margin:
         separator = ""
-    if max_width() > limit:
-        row0 = [(action, label.rstrip()) for action, label in row0]
-        row1 = [(action, label.rstrip()) for action, label in row1]
-    while row0 and row_width(row0) > limit:
-        row0.pop(0)
-    while row1 and row_width(row1) > limit:
-        if expanded and len(row1) > 2:
-            row1.pop(1)
-        elif len(row1) > 1:
-            row1.pop(0)
-        else:
-            break
+    if total_width() > columns - right_margin:
+        labels = [(action, label.rstrip()) for action, label in labels]
+    while len(labels) > keep and total_width() > columns - right_margin:
+        labels.pop(keep)
+    cursor = columns - right_margin - total_width()
     cells = []
-    for row_idx, items in ((0, row0), (1, row1)):
-        if not items:
-            continue
-        cursor = max(0, limit - row_width(items))
-        for action, label in items:
-            end = cursor + fdt.wcswidth(label)
-            cells.append((action, cursor, end, label, row_idx))
-            cursor = end + len(separator)
+    for action, label in labels:
+        end = cursor + fdt.wcswidth(label)
+        cells.append((action, cursor, end, label))
+        cursor = end + len(separator)
     return cells
 
 
@@ -668,12 +413,11 @@ def draw_window_title(data: Any) -> str:
         if title:
             segments.append((title, "\x1b[22;39m"))
         segments = markers + segments
-        cols = _available_columns(bar)
-        rows = _available_rows(bar)
-        title_scale = 2 if rows >= 2 else 1
-        title_width = sum(fdt.wcswidth(text) for text, _ in segments) * title_scale
-        cells = _button_cells(bar, is_zoomed, title_width, window.id in state["expanded"])
+        cells = _button_cells(bar, is_zoomed, sum(fdt.wcswidth(text) for text, _ in segments),
+                              window.id in state["expanded"])
         state["cells"][window.id] = cells
+        if not cells:
+            return _styled(segments, _available_columns(bar))[0]
         hover = state["hover"]
         hovered = hover[1] if hover is not None and hover[0] == window.id else None
         active_notice = None
@@ -685,62 +429,24 @@ def draw_window_title(data: Any) -> str:
                 active_notice = notice[1]
             else:
                 state["notice"] = None
-        if rows >= 2:
-            menu_left = min((_unpack_cell(entry)[1] for entry in cells), default=cols)
-            title_budget = max(0, menu_left - 1) if cells else cols
-            plans = state.setdefault("render_plans", {})
-            if hovered is not None:
-                plans[window.id] = {
-                    "scale": 1,
-                    "lines": _wrap_plain_lines(_tooltip(hovered, is_zoomed, group), title_budget, _TITLE_BAR_ROWS),
-                    "cells": cells,
-                    "group": group,
-                }
-            elif active_notice is not None:
-                plans[window.id] = {
-                    "scale": 1,
-                    "lines": _wrap_plain_lines(active_notice, title_budget, _TITLE_BAR_ROWS),
-                    "cells": cells,
-                    "group": group,
-                }
-            else:
-                trunc_segs, _ = _truncate_segments(segments, title_budget // 2)
-                plans[window.id] = {
-                    "scale": 2,
-                    "title_segments": trunc_segs,
-                    "cells": cells,
-                    "group": group,
-                }
-        else:
-            state.get("render_plans", {}).pop(window.id, None)
-        row0_cells = [entry for entry in cells if _unpack_cell(entry)[4] == 0]
-        if not row0_cells:
-            if hovered is not None:
-                segments = [(_tooltip(hovered, is_zoomed, group), "\x1b[22;3;39m")]
-            elif active_notice is not None:
-                segments = [(active_notice, "\x1b[22;3;39m")]
-            return _styled(segments, cols)[0]
         if hovered is not None:
             segments = [(_tooltip(hovered, is_zoomed, group), "\x1b[22;3;39m")]
         elif active_notice is not None:
             segments = [(active_notice, "\x1b[22;3;39m")]
-        first_start = _unpack_cell(row0_cells[0])[1]
-        title, width = _styled(segments, max(0, first_start - 1))
-        parts = [title, " " * (first_start - width)]
-        cursor = first_start
-        for entry in row0_cells:
-            action, start, end, label, _row = _unpack_cell(entry)
+        title, width = _styled(segments, max(0, cells[0][1] - 1))
+        parts = [title, " " * (cells[0][1] - width)]
+        cursor = cells[0][1]
+        for action, start, end, label in cells:
             parts.append(" " * (start - cursor))
             parts.extend((_group_sgr(group) if action == "group" else "\x1b[22;39m", label))
             cursor = end
         parts.append("\x1b[22;39m")
-        parts.append(" " * (cols - cursor))
+        parts.append(" " * (_available_columns(bar) - cursor))
         return "".join(parts)
     except Exception as error:
         _report_failure(error)
         try:
             getattr(fdt.get_boss(), _STATE_ATTR)["cells"][data.window_id] = []
-            getattr(fdt.get_boss(), _STATE_ATTR).get("render_plans", {}).pop(data.window_id, None)
         except Exception:
             pass
         return f"Controls unavailable | {title}"
@@ -767,14 +473,9 @@ def _control_at(window: Any, bar: Any, x: float, y: float) -> str | None:
     if not (geometry.left <= x < geometry.right and geometry.top <= y < geometry.bottom):
         return None
     cell = int((x - geometry.left) // bar.cell_width)
-    nrows = _available_rows(bar)
-    row_height = (geometry.bottom - geometry.top) / nrows
-    row = int((y - geometry.top) // row_height) if row_height > 0 else 0
-    row = max(0, min(nrows - 1, row))
     cells = getattr(fdt.get_boss(), _STATE_ATTR)["cells"].get(window.id, [])
-    for entry in cells:
-        action, start, end, _label, cell_row = _unpack_cell(entry)
-        if cell_row == row and start <= cell < end:
+    for action, start, end, _ in cells:
+        if start <= cell < end:
             return action
     return None
 
@@ -922,7 +623,7 @@ def _poll_hover(timer_id: int | None = None) -> None:
 
 def _prune_closed(boss: Any, state: dict[str, Any]) -> None:
     alive = boss.window_id_map
-    for key in ("agents", "cells", "groups", "sessions", "render_plans"):
+    for key in ("agents", "cells", "groups", "sessions"):
         entries = state.get(key, {})
         for window_id in [w for w in entries if w not in alive]:
             del entries[window_id]

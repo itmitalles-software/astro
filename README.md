@@ -95,13 +95,6 @@ Note: on GNOME desktops, `<Alt>space` is bound by default to the window menu
 `gsettings set org.gnome.desktop.wm.keybindings activate-window-menu "[]"`
 to let `Alt+Space` reach Astro directly.
 
-Each pane uses a two-row title bar: the pane title renders at double size
-(OSC 66 `s=2`) on the left, while the controls sit in two stacked rows at their
-normal size on the right (layout buttons on row 1, pane actions on row 2).
-Hover hints and short status notices wrap cleanly across both rows at normal
-size. Narrow panes fall back to `‹` (row 1) above `✕` (row 2), and panes with
-only two terminal rows keep the original single-row title bar.
-
 Additional keyboard shortcuts:
 
 - `Ctrl+Alt+B`: jump to the next pane awaiting input (or with unseen activity

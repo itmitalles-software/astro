@@ -39,28 +39,19 @@ from kitty import fast_data_types as fdt
 from kitty.boss import Boss
 from kitty.layout.splits import Pair
 from kitty.window import Window
-from kitty.window_title_bar import WindowTitleBarScreen, WindowTitleData
+from kitty.window_title_bar import WindowTitleData
 
 missing = []
 for name in ('handle_window_title_bar_mouse', 'set_active_window', 'set_active_tab', 'combine', 'run_kitten_with_metadata'):
     if not callable(getattr(Boss, name, None)):
         missing.append('Boss.' + name)
-for name in ('wcswidth', 'truncate_point_for_length', 'get_options', 'cell_size_for_window',
-             'set_window_render_data', 'set_window_title_bar_render_data'):
+for name in ('wcswidth', 'truncate_point_for_length', 'get_options'):
     if not callable(getattr(fdt, name, None)):
         missing.append('fdt.' + name)
-for name in ('test_create_write_buffer', 'test_commit_write_buffer', 'test_parse_written_data'):
-    if not callable(getattr(fdt.Screen, name, None)):
-        missing.append('Screen.' + name)
 init_names = set(getattr(getattr(Window.__init__, '__code__', None), 'co_names', ()))
 for name in ('_title_bar_screen', 'needs_attention', 'has_activity_since_last_focus'):
     if not (hasattr(Window, name) or name in init_names):
         missing.append('Window.' + name)
-if not callable(getattr(Window, 'set_geometry', None)):
-    missing.append('Window.set_geometry')
-for name in ('layout', 'render'):
-    if not callable(getattr(WindowTitleBarScreen, name, None)):
-        missing.append('WindowTitleBarScreen.' + name)
 for name in ('serialize', 'unserialize'):
     if not callable(getattr(Pair, name, None)):
         missing.append('Pair.' + name)
