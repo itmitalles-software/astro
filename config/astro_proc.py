@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import socket
 import stat
 import time
 from typing import Any, Callable
@@ -231,6 +232,50 @@ def detect_agent(
     return name if name in agents else None
 
 
+def _process(pid: int, read_bytes: Callable[..., bytes | None]) -> tuple[str, list[str]]:
+    comm = (read_bytes(f"/proc/{pid}/comm", 256) or b"").decode("utf-8", errors="replace").strip()
+    raw = read_bytes(f"/proc/{pid}/cmdline", 65536) if comm == "ssh" else None
+    return comm, [item.decode("utf-8", errors="replace") for item in (raw or b"").rstrip(b"\0").split(b"\0")]
+
+
+def pane_host(
+    window: Any,
+    state: dict[str, Any] | None,
+    *,
+    meta: Any,
+    session_name: Callable[[Any], str],
+    session_fg_pid: Callable[[str, dict[str, Any] | None], int | None],
+    read_bytes: Callable[..., bytes | None] = read_proc_bytes,
+) -> str:
+    """Name the machine the pane works on: this one, or where its ssh leads."""
+    local = meta.host_label(socket.gethostname())
+    try:
+        pgrp = os.tcgetpgrp(window.child.child_fd)
+    except (OSError, TypeError, AttributeError):
+        return local
+    comm, cmdline = _process(pgrp, read_bytes)
+    if comm not in SESSION_CLIENTS:
+        return local
+    destination = meta.ssh_destination(cmdline) if comm == "ssh" else None
+    if session := session_name(window):
+        fg_pid = session_fg_pid(session, state) if comm != "ssh" else None
+        if fg_pid is not None:
+            comm, cmdline = _process(fg_pid, read_bytes)
+            return meta.host_label(meta.ssh_destination(cmdline)) or local if comm == "ssh" else local
+        # The session runs on another machine, which reports its name. Without
+        # a report, name the destination of the pane's ssh client.
+        reported = meta.host_label(getattr(window, "user_vars", {}).get("astro_host", ""))
+        if reported:
+            return reported
+        if destination is None:
+            for process in getattr(window.child, "foreground_processes", ()):
+                arguments = process.get("cmdline") or [""]
+                if os.path.basename(arguments[0]) == "ssh":
+                    destination = meta.ssh_destination(arguments)
+                    break
+    return meta.host_label(destination) or local
+
+
 def claude_session_title(
     window: Any,
     pid: int | None,
@@ -374,8 +419,9 @@ def scan_agents(
     detect: Callable[[Any, dict[str, Any]], str | None],
     agent_title_fn: Callable[..., tuple[str | None, str]],
     session_name: Callable[[Any], str],
+    host: Callable[[Any, dict[str, Any]], str] | None = None,
 ) -> set[int]:
-    """Return visible panes whose agent, session, or title changed."""
+    """Return visible panes whose agent, session, host, or title changed."""
     cache = state.setdefault("agents", {})
     changed = set()
     for manager in boss.os_window_map.values():
@@ -395,4 +441,7 @@ def scan_agents(
                     del cache[window.id]
                     if agent_title_fn(window, cached[1], state, _detected=agent)[1] != cached[3]:
                         changed.add(window.id)
+                shown_host = state.get("hosts", {}).get(window.id)
+                if host is not None and shown_host is not None and host(window, state) != shown_host:
+                    changed.add(window.id)
     return changed

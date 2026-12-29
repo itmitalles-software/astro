@@ -73,6 +73,7 @@ class SessionProgramTests(unittest.TestCase):
         fg_info.assert_called_once_with(42)
         user_var.assert_any_call('astro_session', 'web-1')
         user_var.assert_any_call('astro_agent', 'claude')
+        user_var.assert_any_call('astro_host', session.socket.gethostname())
         execv.assert_called_once_with('/bin/shpool', ['/bin/shpool', 'attach', '--force', '--', 'web-1'])
 
     def test_titles_drop_control_characters(self):
@@ -172,7 +173,7 @@ class SessionProgramTests(unittest.TestCase):
                 patch.object(session, '_display_for_session', side_effect=lambda s: displays[s['name']]), \
                 patch.object(session, 'attach') as attach:
             session.command_attach('sysops')
-        attach.assert_called_once_with('home-0bd9', 'agy', ['--force'], 'SYSOPS', label=None, agent_title=None)
+        attach.assert_called_once_with('home-0bd9', 'agy', ['--force'], 'SYSOPS', label=None, agent_title=None, host=None)
         displays['home-1234'] = ('SYSOPS', 'agy', '~')
         with patch.object(session, 'sessions', return_value=listed), \
                 patch.object(session, '_display_for_session', side_effect=lambda s: displays[s['name']]), \
@@ -394,6 +395,59 @@ class PaneHeaderTests(unittest.TestCase):
         self.assertEqual(bar._session_name(SimpleNamespace(user_vars={'astro_session': 'a\x1b[31mb'})), 'a[31mb')
         self.assertEqual(bar._session_name(SimpleNamespace()), '')
 
+    def host(self, comm, cmdline=(), fg=None, processes=(), **user_vars):
+        """Resolve the host for a pane whose foreground command is COMM; FG is a local session's."""
+        window = self.window(comm, **user_vars)
+        window.child.foreground_processes = [{'cmdline': list(item)} for item in processes]
+        table = {99: (comm, cmdline)}
+        if fg is not None:
+            table[4242] = fg
+
+        def read(path, limit=0):
+            _, _, pid, field = path.split('/')
+            name, arguments = table[int(pid)]
+            return name.encode() + b'\n' if field == 'comm' else b''.join(a.encode() + b'\0' for a in arguments)
+
+        with patch('os.tcgetpgrp', return_value=99), patch('socket.gethostname', return_value='nuc.example.org'), \
+                patch.object(bar, '_read_proc_bytes', side_effect=read), \
+                patch.object(bar, '_session_foreground_pid', return_value=4242 if fg else None):
+            return bar._pane_host(window, {})
+
+    def test_host_is_the_machine_the_pane_works_on(self):
+        remote = {'astro_session': 'web-1', 'astro_host': 'base'}
+        client = ('ssh', '-t', '-o', 'ConnectTimeout=5', 'base', 'astro-session new')
+        for expected, shown in [
+            ('nuc', self.host('bash')),
+            ('nuc', self.host('bash', **remote)),  # stale report of an ended session
+            ('ai-worker', self.host('ssh', ('ssh', '-A', 'tim@ai-worker.example.org'))),
+            ('10.0.0.2', self.host('ssh', ('ssh', '-p22', 'root@10.0.0.2', 'uptime'))),
+            ('nuc', self.host('ssh', ('ssh', '-V'))),
+            ('nuc', self.host('shpool', fg=('claude', ('claude',)), astro_session='web-1', astro_host='old')),
+            ('ai-worker', self.host('shpool', fg=('ssh', ('ssh', 'ai-worker')), astro_session='web-1', astro_host='nuc')),
+            ('base', self.host('astro-shell', processes=[('/bin/sh', 'astro-shell'), client], **remote)),
+            ('base', self.host('astro-shell', processes=[('/bin/sh', 'astro-shell'), client], astro_session='web-1')),
+            ('ai-worker', self.host('astro-shell', processes=[client], astro_session='web-1', astro_host='tim@ai-worker')),
+            ('base', self.host('ssh', client, astro_session='web-1')),
+        ]:
+            self.assertEqual(shown, expected)
+        self.assertNotIn('\x1b', self.host('astro-shell', astro_session='web-1', astro_host='a\x1b[31mb'))
+
+    def test_host_change_refreshes_the_title(self):
+        window = self.window('shpool', astro_session='web-1')
+        tab = SimpleNamespace(windows=SimpleNamespace(
+            iter_all_layoutable_groups=lambda **kw: [SimpleNamespace(windows=[window])]))
+        boss = SimpleNamespace(os_window_map={1: SimpleNamespace(active_tab=tab)})
+        state = {'sessions': {1: 'web-1'}, 'hosts': {1: 'base'}, 'agents': {1: (0, '~', None, '~')}}
+        with patch.object(bar, '_detect_agent', return_value=None), patch.object(bar, '_pane_host', return_value='base') as host:
+            self.assertEqual(bar._scan_agents(boss, state), set())
+            host.return_value = 'ai-worker'
+            self.assertEqual(bar._scan_agents(boss, state), {1})
+
+    def test_shell_titles_do_not_repeat_the_host(self):
+        for title, host, expected in [('base: ~/x', 'base', '~/x'), ('tim@base.lan: ~', 'base', '~'), ('nuc: ~', 'base', 'nuc: ~'),
+                                      ('fix: base', 'base', 'fix: base'), ('base', 'base', 'base'), ('~', 'base', '~')]:
+            self.assertEqual(bar._META.without_host_prefix(title, host), expected)
+
     def test_generated_session_names_are_hidden_in_title_bar(self):
         self.assertTrue(bar._is_generated_session('home-0bd9'))
         self.assertTrue(bar._is_generated_session('home-1'))
@@ -412,21 +466,22 @@ class PaneHeaderTests(unittest.TestCase):
                                    has_activity_since_last_focus=False, is_active=True)
             with patch.object(bar.fdt, 'get_boss', return_value=boss), \
                     patch.object(bar, '_ensure_installed', return_value=state), \
+                    patch.object(bar, '_pane_host', return_value='base'), \
                     patch.object(bar, '_agent_title', return_value=(agent, title)):
                 raw = bar.draw_window_title(data)
             import re
             return re.sub(r'\x1b\[[0-9;]*m', '', raw).strip()
 
         claude_gen = render('home-0bd9', 'claude', 'EURO MAIN')
-        self.assertIn('↻ ✻ Claude · EURO MAIN', claude_gen)
+        self.assertTrue(claude_gen.startswith('base · ↻ ✻ Claude · EURO MAIN'), claude_gen)
         self.assertNotIn('home-0bd9', claude_gen)
         bash_gen = render('home-b4d5', None, '~')
-        self.assertTrue(bash_gen.startswith('↻ ~'), bash_gen)
+        self.assertTrue(bash_gen.startswith('base · ↻ ~'), bash_gen)
         self.assertNotIn('home-b4d5', bash_gen)
         custom = render('deploy', None, '~')
-        self.assertTrue(custom.startswith('↻ deploy · ~'), custom)
+        self.assertTrue(custom.startswith('base · ↻ deploy · ~'), custom)
         dup = render('MONTU', 'claude', 'MONTU')
-        self.assertTrue(dup.startswith('↻ ✻ Claude · MONTU'), dup)
+        self.assertTrue(dup.startswith('base · ↻ ✻ Claude · MONTU'), dup)
         self.assertEqual(dup.count('MONTU'), 1)
 
     def test_local_shpool_session_resolves_foreground_agent_and_claude_title(self):
@@ -520,6 +575,20 @@ class SessionShellHookTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr.decode())
             encoded = base64.b64encode(b'claude').decode()
             self.assertIn(f'\x1b]1337;SetUserVar=astro_agent={encoded}\x07', result.stdout.decode())
+
+    def test_ssh_reports_its_destination_until_the_next_prompt(self):
+        def var(value):
+            return f'\x1b]1337;SetUserVar=astro_host={base64.b64encode(value.encode()).decode()}\x07'
+        for command, destination in (('ssh -A ai-worker', 'ai-worker'), ('ssh -vp 22 -lroot -i key tim@10.0.0.2 uptime', 'tim@10.0.0.2'),
+                                     ('TERM=xterm ssh -p2222 -- host', 'host')):
+            with self.subTest(command=command):
+                out = self.run_hook(f'HOSTNAME=base; ssh() {{ :; }}; eval "$PROMPT_COMMAND"; {command}; eval "$PROMPT_COMMAND"')
+                self.assertEqual(out.count('astro_host'), 2, repr(out))
+                self.assertLess(out.index(var(destination)), out.index(var('base')))
+        for command in ('ssh "$target"', 'ssh -V', 'ssh-add -l', 'echo ssh host'):
+            with self.subTest(command=command):
+                out = self.run_hook(f'ssh() {{ :; }}; ssh-add() {{ :; }}; eval "$PROMPT_COMMAND"; {command}; eval "$PROMPT_COMMAND"')
+                self.assertNotIn('astro_host', out)
 
     def test_only_the_first_command_after_a_prompt_counts(self):
         out = self.run_hook('claude() { :; }; eval "$PROMPT_COMMAND"; echo first; claude')

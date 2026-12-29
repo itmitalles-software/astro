@@ -156,9 +156,10 @@ class SplitControlsTests(unittest.TestCase):
         with patch.object(bar.fdt, 'get_boss', return_value=boss), \
                 patch.object(bar, '_ensure_installed', return_value=state), \
                 patch.object(bar, '_agent_title', return_value=(None, 'abc')), \
+                patch.object(bar, '_pane_host', return_value='nuc'), \
                 patch.object(bar, '_button_cells', side_effect=spy_cells):
             bar.draw_window_title(data)
-        self.assertEqual(seen, [5])  # '● ' (2) + 'abc' (3)
+        self.assertEqual(seen, [11])  # '● ' (2) + 'nuc · ' (6) + 'abc' (3)
 
     def test_foreground_pid_returns_none_on_shpool_miss_and_misses_are_per_session(self):
         window = SimpleNamespace(id=1, child=SimpleNamespace(child_fd=5),
@@ -263,12 +264,13 @@ class SplitControlsTests(unittest.TestCase):
         with patch.object(bar.fdt, 'get_boss', return_value=boss), \
                 patch.object(bar, '_ensure_installed', return_value=state), \
                 patch.object(bar._META, 'read_session_labels_cached', return_value={}), \
+                patch.object(bar, '_pane_host', return_value='nuc'), \
                 patch.object(bar, '_agent_title', return_value=(None, 'shell')):
             shown = strip(bar.draw_window_title(data))
             self.assertIn('Saved!', shown)
             state['notice'] = None
             uploading = strip(bar.draw_window_title(data))
-            self.assertIn('↑ shell', uploading)
+            self.assertIn('↑ nuc · shell', uploading)
             state['hover'] = (1, 'close')
             state['notice'] = (1, 'Saved!', time.monotonic() + 10.0)
             hovered = strip(bar.draw_window_title(data))
@@ -286,9 +288,11 @@ class SplitControlsTests(unittest.TestCase):
 
         boss.window_id_map = {}
         state['uploading'] = {1, 2}
+        self.assertEqual(state['hosts'], {1: 'nuc'})
         state['notice'] = (1, 'Gone', time.monotonic() + 10.0)
         bar._prune_closed(boss, state)
         self.assertEqual(state['uploading'], set())
+        self.assertEqual(state['hosts'], {})
         self.assertIsNone(state['notice'])
 
     def test_copy_output_only_and_shift_click_tooltip(self):
@@ -328,9 +332,10 @@ class SplitControlsTests(unittest.TestCase):
         with patch.object(bar.fdt, 'get_boss', return_value=boss), \
                 patch.object(bar, '_ensure_installed', return_value=state), \
                 patch.object(bar._META, 'read_session_labels_cached', return_value={'home-0bd9': 'Main Ops'}), \
-                patch.object(bar, '_agent_title', return_value=(None, '~')):
+                patch.object(bar, '_pane_host', return_value='base'), \
+                patch.object(bar, '_agent_title', return_value=(None, 'tim@base: ~')):
             rendered = re.sub(r'\x1b\[[0-9;]*m', '', bar.draw_window_title(data)).strip()
-        self.assertTrue(rendered.startswith('↻ Main Ops · ~'), rendered)
+        self.assertTrue(rendered.startswith('base · ↻ Main Ops · ~'), rendered)
         self.assertNotIn('home-0bd9', rendered)
 
     def test_alt_space_zoom_binding_keeps_ctrl_shift_z(self):

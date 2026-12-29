@@ -230,6 +230,16 @@ def _foreground_pid(window: Any, state: dict[str, Any] | None = None) -> int | N
     )
 
 
+def _pane_host(window: Any, state: dict[str, Any] | None = None) -> str:
+    return _PROC.pane_host(
+        window, state,
+        meta=_META,
+        session_name=_session_name,
+        session_fg_pid=_session_foreground_pid,
+        read_bytes=_read_proc_bytes,
+    )
+
+
 def _read_claude_session(path: str) -> tuple[tuple[int, int, int], str | None, str | None] | None:
     return _META.read_claude_session(path)
 
@@ -275,6 +285,7 @@ def _scan_agents(boss: Any, state: dict[str, Any]) -> set[int]:
         detect=_detect_agent,
         agent_title_fn=_agent_title,
         session_name=_session_name,
+        host=_pane_host,
     )
 
 
@@ -379,6 +390,8 @@ def draw_window_title(data: Any) -> str:
         group = state["groups"].get(window.id)
         is_zoomed = tab is not None and tab.current_layout.name == "stack"
         agent, title = _agent_title(window, title, state)
+        host = state.setdefault("hosts", {})[window.id] = _pane_host(window, state)
+        title = _META.without_host_prefix(title, host)
         markers: list[tuple[str, str]] = []
         if window.id in state.get("uploading", ()):
             markers.append(("\u2191 ", "\x1b[22;2;39m"))
@@ -390,6 +403,10 @@ def draw_window_title(data: Any) -> str:
         if group:
             segments.append((f"\u25cf{group} ", _group_sgr(group)))
         session = state.setdefault("sessions", {})[window.id] = _session_name(window)
+        if host:
+            segments.append((host, "\x1b[22;39m"))
+            if session or agent is not None or title:
+                segments.append((" \u00b7 ", "\x1b[2m"))
         if session:
             label = _META.read_session_labels_cached(state).get(session, "")
             if not label:
@@ -625,7 +642,7 @@ def _poll_hover(timer_id: int | None = None) -> None:
 
 def _prune_closed(boss: Any, state: dict[str, Any]) -> None:
     alive = boss.window_id_map
-    for key in ("agents", "cells", "groups", "sessions"):
+    for key in ("agents", "cells", "groups", "hosts", "sessions"):
         entries = state.get(key, {})
         for window_id in [w for w in entries if w not in alive]:
             del entries[window_id]

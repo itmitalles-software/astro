@@ -58,11 +58,37 @@ if [[ $- == *i* && -n ${SHPOOL_SESSION_NAME-} && ${TERM-} == xterm-kitty ]]; the
     _astro_report_agent() {
         printf '\e]1337;SetUserVar=astro_agent%s\a' "${1:+=$(printf %s "$1" | base64 -w0)}"
     }
+    _astro_report_host() {
+        printf '\e]1337;SetUserVar=astro_host=%s\a' "$(printf %s "$1" | base64 -w0)"
+    }
+    # Report where an ssh command line leads, unless it needs shell expansion.
+    _astro_report_ssh() {
+        local _word _skip=0 _seen=0
+        for _word in "$@"; do
+            if (( ! _seen )); then
+                [[ ${_word##*/} != ssh ]] || _seen=1
+            elif (( _skip )); then
+                _skip=0
+            elif [[ $_word =~ ^-[^BbcDEeFIiJLlmOoPpQRSWw-]*([BbcDEeFIiJLlmOoPpQRSWw](.*))?$ ]]; then
+                [[ -z ${BASH_REMATCH[1]} || -n ${BASH_REMATCH[2]} ]] || _skip=1
+            elif [[ $_word != -- ]]; then
+                if [[ $_word =~ ^[][A-Za-z0-9@._:/%-]+$ ]]; then
+                    _astro_ssh_reported=1
+                    _astro_report_host "$_word"
+                fi
+                return 0
+            fi
+        done
+    }
     _astro_session_prompt() {
         local _rc=${1:-$?}
         unset _astro_rc
         _astro_report_agent
         printf '\e]1337;SetUserVar=astro_title\a'
+        if [[ -n ${_astro_ssh_reported-} ]]; then
+            unset _astro_ssh_reported
+            _astro_report_host "$HOSTNAME"
+        fi
         _astro_at_prompt=1
         return "$_rc"
     }
@@ -111,6 +137,7 @@ if [[ $- == *i* && -n ${SHPOOL_SESSION_NAME-} && ${TERM-} == xterm-kitty ]]; the
             case ${_astro_word##*/} in
                 claude|codex|hermes|agy) _astro_report_agent "${_astro_word##*/}" ;;
                 hermes-hybrid) _astro_report_agent hermes ;;
+                ssh) _astro_report_ssh "${_astro_words[@]}" ;;
             esac
             break
         done
