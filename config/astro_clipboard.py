@@ -44,7 +44,9 @@ SSH_UPLOAD_OPTIONS = ('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'Cl
 
 
 def _load_meta():
-    path = Path(__file__).resolve().with_name('astro_meta.py')
+    # kitty exec()s a kitten without defining __file__; the code object still
+    # carries the path of this file.
+    path = Path(_load_meta.__code__.co_filename).resolve().with_name('astro_meta.py')
     if not path.is_file():
         return None
     spec = importlib.util.spec_from_file_location('astro_meta', path)

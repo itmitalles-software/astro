@@ -20,7 +20,9 @@ from kitty import fast_data_types as fdt
 
 
 def _load_sibling(filename: str, module_name: str) -> Any:
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
+    # kitty exec()s a kitten without defining __file__; the code object still
+    # carries the path of this file.
+    path = os.path.join(os.path.dirname(os.path.abspath(_load_sibling.__code__.co_filename)), filename)
     spec = importlib.util.spec_from_file_location(module_name, path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Cannot load sibling module {path}")
