@@ -21,7 +21,8 @@ SAFE_SESSION_NAME = SAFE_NAME_RE
 
 
 def _load_meta() -> Any:
-    path = Path(__file__).resolve().with_name("astro_meta.py")
+    # __file__ is missing when kitty exec()s a kitten.
+    path = Path(_load_meta.__code__.co_filename).resolve().with_name("astro_meta.py")
     spec = importlib.util.spec_from_file_location("astro_meta", path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Cannot load {path}")
