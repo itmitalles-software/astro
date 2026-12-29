@@ -56,6 +56,45 @@ def clean_title(value: object) -> str | None:
     return BAD_TITLE_CHARS.sub("", value).strip() or None
 
 
+# ssh options that take a value, either attached (-p22) or as the next argument.
+_SSH_OPTION = re.compile(r"-[^BbcDEeFIiJLlmOoPpQRSWw]*(?:[BbcDEeFIiJLlmOoPpQRSWw](.*))?", re.S)
+_IP_ADDRESS = re.compile(r"[0-9.]+|[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*(?:%.*)?")
+
+
+def ssh_destination(cmdline: list[str]) -> str | None:
+    """Return the destination argument of an ssh client command line."""
+    arguments = iter(cmdline[1:])
+    for argument in arguments:
+        if argument == "--":
+            return next(arguments, None) or None
+        if not argument.startswith("-") or argument == "-":
+            return argument or None
+        option = _SSH_OPTION.fullmatch(argument)
+        if option is not None and option.group(1) == "":
+            next(arguments, None)
+    return None
+
+
+def host_label(destination: object) -> str:
+    """Shorten an ssh destination or hostname to the name shown in pane titles."""
+    host = BAD_TITLE_CHARS.sub("", destination).strip() if isinstance(destination, str) else ""
+    if host.startswith("ssh://"):
+        host = host[6:].split("/", 1)[0]
+        host = re.sub(r":\d+$", "", host)
+    host = host.rsplit("@", 1)[-1].strip("[]")
+    if not _IP_ADDRESS.fullmatch(host):
+        host = host.split(".", 1)[0]
+    return truncate_display(host, 24)
+
+
+def without_host_prefix(title: str, host: str) -> str:
+    """Drop the "host: " or "user@host: " that shells put before the directory."""
+    prefix, separator, rest = title.partition(":")
+    if separator and host and host_label(prefix).lower() == host.lower() and " " not in prefix:
+        return rest.strip()
+    return title
+
+
 def sanitize_dir_prefix(cwd: str) -> str:
     name = os.path.basename(cwd.rstrip("/"))
     return re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-.")[:24]

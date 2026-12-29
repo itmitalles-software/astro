@@ -134,6 +134,8 @@ without restarting the terminal.
 - **Folding:** when the title would otherwise be cut, all controls except close
   fold behind `‹`. Click it to unfold; the controls stay open until you click
   the fold button again. Moving the pointer away does not close them.
+- **Host:** every title starts with the machine the pane works on: this one, the
+  session host, or the destination of an `ssh` running in the pane or session.
 - **Hover hints:** the title bar describes the control under the pointer.
   Hints are English or German, following the system locale; put `de` or `en`
   into `~/.config/kitty/pane_controls_lang` to pin a language.
@@ -150,7 +152,7 @@ without restarting the terminal.
   `~/.claude/sessions/<pid>.json`, including inside local `shpool` sessions.
   Codex panes resolve their `thread_name` from `~/.codex/session_index.jsonl`
   by exact UUID (never guessing from recents). Over SSH, `astro-session attach`
-  also syncs `astro_label` and `astro_title` user variables.
+  also syncs `astro_host`, `astro_label` and `astro_title` user variables.
 - Pane-control logic is split into `window_title_bar.py` (rendering/clicks),
   `astro_meta.py` (shared metadata/labels/widths), `astro_proc.py` (`/proc`,
   `shpool` and agent resolution), and `astro_layout.py` (split equalization,

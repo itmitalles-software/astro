@@ -29,6 +29,7 @@ import math
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -257,6 +258,17 @@ def session_display_name(
     return name
 
 
+def foreground_host(fg_pid: int | None, comm: str | None) -> str | None:
+    """Return where the session's foreground ssh client leads, None for this machine."""
+    if comm != 'ssh' or not fg_pid:
+        return None
+    try:
+        cmdline = Path(f'/proc/{fg_pid}/cmdline').read_bytes().rstrip(b'\0').split(b'\0')
+    except OSError:
+        return None
+    return _META.ssh_destination([os.fsdecode(item) for item in cmdline])
+
+
 def set_user_var(name: str, value: str | None) -> None:
     """Tell the terminal (Astro's pane header) about this pane's session."""
     if not sys.stdout.isatty():
@@ -281,8 +293,10 @@ def attach(
     *,
     label: str | None = None,
     agent_title: str | None = None,
+    host: str | None = None,
 ) -> None:
     set_user_var('astro_session', name)
+    set_user_var('astro_host', host or socket.gethostname())
     set_user_var('astro_agent', agent)
     set_user_var('astro_label', label)
     set_user_var('astro_title', agent_title)
@@ -400,11 +414,12 @@ def command_attach(name: str) -> None:
         )
     else:
         found, display, agent, cwd = _resolve_session(name, all_sessions=all_sessions)
+        fg_pid, comm, _, _ = foreground_info(found.get('shell_pid'))
         if agent in ('claude', 'agy', 'codex'):
-            fg_pid, _, _, _ = foreground_info(found.get('shell_pid'))
             title_hint = _agent_title(agent, fg_pid)
     attach(found['name'], agent, ['--force'], display or cwd,
-           label=labels.get(found['name']), agent_title=title_hint)
+           label=labels.get(found['name']), agent_title=title_hint,
+           host=foreground_host(fg_pid, comm))
 
 
 def _kill_session(name: str) -> tuple[bool, str]:
