@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" role="img" aria-labelledby="astro-banner-title astro-banner-desc">
+  <title id="astro-banner-title">Astro — quiet company, sharp tools</title>
+  <desc id="astro-banner-desc">Astro turns unmodified kitty into a persistent, agent-aware terminal workspace for Claude Code, Codex, Hermes, and agy.</desc>
+  <defs>
+    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="55%" stop-color="#131720"/>
+      <stop offset="100%" stop-color="#161b22"/>
+    </linearGradient>
+    <radialGradient id="glow-blue" cx="18%" cy="48%" r="42%">
+      <stop offset="0%" stop-color="#2a7bde" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#2a7bde" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-gold" cx="84%" cy="22%" r="36%">
+      <stop offset="0%" stop-color="#fabd2f" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#fabd2f" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-purple" cx="76%" cy="82%" r="32%">
+      <stop offset="0%" stop-color="#a76fc1" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#a76fc1" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accent-line" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#a76fc1"/>
+      <stop offset="45%" stop-color="#2a7bde"/>
+      <stop offset="100%" stop-color="#fabd2f"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#30363d" stroke-width="0.6" stroke-opacity="0.35"/>
+    </pattern>
+  </defs>
+
+  <!-- Explicit dark rounded card background for both GitHub Light and Dark themes -->
+  <rect x="2" y="2" width="1196" height="296" rx="18" fill="url(#bg-grad)" stroke="#30363d" stroke-width="2"/>
+  <rect x="4" y="4" width="1192" height="292" rx="16" fill="url(#grid)"/>
+  <rect x="4" y="4" width="1192" height="292" rx="16" fill="url(#glow-blue)"/>
+  <rect x="4" y="4" width="1192" height="292" rx="16" fill="url(#glow-gold)"/>
+  <rect x="4" y="4" width="1192" height="292" rx="16" fill="url(#glow-purple)"/>
+
+  <!-- Subtle top accent bar -->
+  <rect x="48" y="2" width="320" height="3" rx="1.5" fill="url(#accent-line)"/>
+
+  <!-- Subtle decorative orbital arcs & stardust -->
+  <g fill="none" stroke="#30363d" stroke-width="1" stroke-opacity="0.7">
+    <ellipse cx="182" cy="152" rx="126" ry="102" transform="rotate(-12 182 152)" stroke-dasharray="4 7"/>
+    <ellipse cx="182" cy="152" rx="146" ry="118" transform="rotate(8 182 152)" stroke-opacity="0.35"/>
+  </g>
+  <g fill="#bebdba">
+    <circle cx="912" cy="48" r="1.6" opacity="0.55"/>
+    <circle cx="980" cy="86" r="1.2" opacity="0.4"/>
+    <circle cx="1074" cy="54" r="2" fill="#fabd2f" opacity="0.75"/>
+    <circle cx="1126" cy="128" r="1.5" fill="#2a7bde" opacity="0.65"/>
+    <circle cx="1046" cy="212" r="1.3" fill="#a76fc1" opacity="0.6"/>
+    <circle cx="1142" cy="236" r="1.8" opacity="0.45"/>
+    <circle cx="64" cy="64" r="1.5" fill="#bfc78c" opacity="0.65"/>
+    <circle cx="304" cy="58" r="1.4" fill="#fabd2f" opacity="0.5"/>
+    <circle cx="72" cy="242" r="1.3" opacity="0.45"/>
+  </g>
+  <!-- Small sparkle cross -->
+  <path d="M1110 72v10M1105 77h10" stroke="#bfc78c" stroke-width="1.5" stroke-linecap="round" opacity="0.6"/>
+  <path d="M948 242v8M944 246h8" stroke="#2a7bde" stroke-width="1.4" stroke-linecap="round" opacity="0.55"/>
+
+  <!-- Canonical Astro cat head badge (exact orientation: closed eye viewer-left, open pale green eye viewer-right) -->
+  <g transform="translate(182 150)">
+    <circle cx="0" cy="0" r="98" fill="#171421" stroke="#30363d" stroke-width="2"/>
+    <g transform="translate(-108 -108) scale(0.422)">
+      <g id="cat-head" transform="translate(256 256) scale(1.31) translate(-256 -255)">
+        <path id="silhouette" d="M112 228 104 84 192 144Q256 124 320 144L408 84 400 228Q430 296 386 352L350 348 323 398 288 390 256 426 224 390 189 398 162 348 126 352Q82 296 112 228Z" fill="#bdae93"/>
+        <path id="cream-ruff" d="M180 282Q210 263 256 285 302 263 332 282L335 322Q317 347 300 354L306 372 280 366 256 398 232 366 206 372 212 354Q195 347 177 322Z" fill="#d8d4ce"/>
+        <path id="tabby-m" d="m216 185 8-25 32 23 32-23 8 25" fill="none" stroke="#504945" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+        <path id="eye-closed-viewer-left" d="m169 239 34-5" fill="none" stroke="#504945" stroke-width="10" stroke-linecap="round"/>
+        <path id="eye-open-viewer-right" d="M287 231Q315 210 343 231 315 261 287 231Z" fill="#bfc78c" stroke="#191919" stroke-width="7" stroke-linejoin="round"/>
+        <path id="pupil-viewer-right" d="M315 222v21" fill="none" stroke="#191919" stroke-width="9" stroke-linecap="round"/>
+        <path id="pink-nose" d="M244 280Q256 274 268 280L256 293Z" fill="#d3869b"/>
+      </g>
+    </g>
+  </g>
+
+  <!-- Geometric ASTRO wordmark matching assets/astro-logo.svg -->
+  <g transform="translate(332 52) scale(0.74)" fill="none" stroke="#e6edf3" stroke-width="12" stroke-linecap="square" stroke-linejoin="round">
+    <path d="M0 100 30 0 60 100M12 64H48" transform="translate(0 0)"/>
+    <path d="M60 4H16Q0 4 0 20V31Q0 46 16 49L44 54Q60 57 60 72V83Q60 100 44 100H0" transform="translate(122 0)"/>
+    <path d="M0 0H60M30 0V100" transform="translate(244 0)"/>
+    <path d="M0 100V0H38Q60 0 60 22V28Q60 50 38 50H0M34 50 66 100" transform="translate(366 0)"/>
+    <path d="M16 0H44Q60 0 60 16V84Q60 100 44 100H16Q0 100 0 84V16Q0 0 16 0" transform="translate(490 0)"/>
+  </g>
+  <!-- Prompt-gold dot after wordmark -->
+  <circle cx="764" cy="121" r="6" fill="#fabd2f"/>
+
+  <!-- Tagline & elevator pitch -->
+  <rect x="332" y="160" width="54" height="4" rx="2" fill="#2a7bde"/>
+  <text x="400" y="167" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="14" font-weight="600" letter-spacing="2.4">QUIET COMPANY. SHARP TOOLS.</text>
+
+  <text x="332" y="201" fill="#c9d1d9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="500">Unmodified kitty, upgraded for agent CLIs, persistent shpool sessions &amp; crisp pane controls.</text>
+
+  <!-- Feature pills -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" font-weight="600">
+    <rect x="332" y="226" width="136" height="32" rx="7" fill="#171421" stroke="#2a7bde" stroke-width="1.3"/>
+    <text x="400" y="247" text-anchor="middle" fill="#79b8ff">kitty 0.49.2</text>
+
+    <rect x="480" y="226" width="248" height="32" rx="7" fill="#171421" stroke="#a76fc1" stroke-width="1.3"/>
+    <text x="604" y="247" text-anchor="middle" fill="#d2a8ff">Claude · Codex · Hermes · agy</text>
+
+    <rect x="740" y="226" width="144" height="32" rx="7" fill="#171421" stroke="#fabd2f" stroke-width="1.3"/>
+    <text x="812" y="247" text-anchor="middle" fill="#f2cc60">shpool Sessions</text>
+
+    <rect x="896" y="226" width="136" height="32" rx="7" fill="#171421" stroke="#2fb56b" stroke-width="1.3"/>
+    <text x="964" y="247" text-anchor="middle" fill="#56d364">Linux · X11</text>
+
+    <rect x="1044" y="226" width="108" height="32" rx="7" fill="#171421" stroke="#30363d" stroke-width="1.3"/>
+    <text x="1098" y="247" text-anchor="middle" fill="#bebdba">GPL-3.0+</text>
+  </g>
+</svg>

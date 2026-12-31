@@ -1,294 +1,327 @@
-# Astro
+<p align="center">
+  <img src="docs/media/banner.svg" alt="Astro — quiet company, sharp tools" width="100%">
+</p>
 
-![Astro — quiet company, sharp tools](assets/astro-logo.svg)
+<p align="center">
+  <a href="https://github.com/itmitalles-software/astro/actions/workflows/checks.yml"><img src="https://img.shields.io/github/actions/workflow/status/itmitalles-software/astro/checks.yml?branch=main&amp;label=checks&amp;style=flat-square" alt="CI Checks"></a>
+  <a href="https://github.com/itmitalles-software/astro/actions/workflows/kitty-canary.yml"><img src="https://img.shields.io/github/actions/workflow/status/itmitalles-software/astro/kitty-canary.yml?branch=main&amp;label=kitty%20canary&amp;style=flat-square" alt="Kitty Canary"></a>
+  <a href="https://astro.wutz.io/"><img src="https://img.shields.io/badge/website-astro.wutz.io-fabd2f?style=flat-square" alt="Website"></a>
+  <img src="https://img.shields.io/badge/kitty-0.49.2-2a7bde?style=flat-square" alt="Tested with kitty 0.49.2">
+  <img src="https://img.shields.io/badge/platform-Linux%20%C2%B7%20X11%20%2F%20Xwayland-2fb56b?style=flat-square" alt="Linux X11/Xwayland">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-a76fc1?style=flat-square" alt="License GPL-3.0-or-later"></a>
+</p>
 
-Astro turns [kitty](https://sw.kovidgoyal.net/kitty/) into a workspace for
-agent CLIs such as Claude Code, Codex and Hermes. It is not a fork of kitty's
-source code: it is a configuration plus a title-bar extension that runs inside
-an unmodified kitty.
+<p align="center">
+  <strong>Astro turns unmodified <a href="https://sw.kovidgoyal.net/kitty/">kitty</a> into a calm, persistent workspace for AI agent CLIs such as Claude Code, Codex, Hermes, and agy.</strong><br>
+  No terminal fork, no background account, and no shell lock-in — just a clean configuration layer, a custom pane title bar, persistent <code>shpool</code> sessions, SSH screenshot uploads, and a one-eyed tabby cat named Astro.
+</p>
 
-## Features
+<p align="center">
+  <img src="docs/media/screenshot-workspace.png" alt="Real unmodified kitty 0.49.2 capture of Astro running a three-pane example workspace with title-bar buttons, the purple/grey/gold Bash prompt, and the Zoomies cat greeting" width="96%">
+</p>
 
-**Meet Astro**
+<p align="center">
+  <a href="https://astro.wutz.io/">Live Website</a> ·
+  <a href="#visual-showcase">Visual Showcase</a> ·
+  <a href="#architecture--how-it-works">Architecture</a> ·
+  <a href="#getting-started">Getting Started</a> ·
+  <a href="#persistent-sessions">Persistent Sessions</a> ·
+  <a href="#testing--development">Testing</a>
+</p>
 
-The mascot is based on Astro, a real long-haired brown/grey tabby: tall ears,
-a dark forehead M, a pink nose and a cream ruff. In the owner's front-facing
-reference, the missing/closed eye is on the viewer's left and the single open
-pale green eye is on the viewer's right. The icon and both ASCII cat poses keep
-that exact orientation; do not mirror them. The cat stays minimal, without
-detailed whiskers or cheek stripes. The app icon is the head alone on a
-transparent background, without a frame: centered and 448 of 512 canvas units
-tall, so it sits at the same optical size as other desktop app icons in a dock.
-GNOME palette colors connect the wordmark to the terminal; the cat retains its
-natural fur and eye colors.
-Reference photographs are personal and are not distributed in this repository.
+---
 
-New Bash terminal panes greet you with an animated cat action: First contact,
-Cursor hunt, Star jump, Tail chase, Cat nap, Zoomies, Grooming, Yarn physics,
-Box inspector or Window watch. Each has its own articulated poses and props,
-not the same portrait with different particles. Zoomies retains its original
-running sprite and motion. A persistent shuffle bag shows all ten before repeating,
-including when several panes open together. The selected action loops until you
-start typing; there is no automatic dismissal timer. The first input is left in
-its terminal queue for the shell. Rendering updates only changed rows at 12 fps.
-Cycle coordination is best effort: an unavailable/unsafe cache or a lock held
-for more than 200 ms selects a random action instead of waiting indefinitely
-for another pane. Cache symlinks and non-regular files are not followed.
-The greeting adds no scrollback. Descendant Bash
-shells skip the greeting in the same pane. Command shells such as `bash -ic`
-start their agent or monitor immediately; their greeting waits until a real
-interactive prompt is opened. Direct non-shell command launches,
-tiny panes, redirected output and `TERM=dumb` skip it too. Bash remains the
-normal login shell, preserving kitty's native shell integration.
+## Table of Contents
+
+- [Overview & What It Does](#overview--what-it-does)
+- [Visual Showcase](#visual-showcase)
+- [Features in Detail](#features-in-detail)
+  - [Per-Pane Title Bar Controls & Groups](#per-pane-title-bar-controls--groups)
+  - [Agent-Aware Titles & Host Prefixes](#agent-aware-titles--host-prefixes)
+  - [Clipboard Screenshots & SSH File Uploads](#clipboard-screenshots--ssh-file-uploads)
+  - [Animated Cat Greetings & Bash Prompt](#animated-cat-greetings--bash-prompt)
+  - [GNOME Soft Theme & Workspace Layout](#gnome-soft-theme--workspace-layout)
+- [Architecture & How It Works](#architecture--how-it-works)
+  - [Runtime Topology](#runtime-topology)
+  - [Agent Launch, Session Reconnect & Title Flow](#agent-launch-session-reconnect--title-flow)
+  - [Installer Safety & Health Pipeline](#installer-safety--health-pipeline)
+  - [Repository Structure](#repository-structure)
+- [Getting Started](#getting-started)
+  - [Requirements](#requirements)
+  - [Installation & Upgrades](#installation--upgrades)
+  - [Keyboard & Mouse Reference](#keyboard--mouse-reference)
+  - [Configuration & Environment Variables](#configuration--environment-variables)
+- [Persistent Sessions](#persistent-sessions)
+- [CLI Tools Reference](#cli-tools-reference)
+- [Testing & Development](#testing--development)
+- [Brand Assets & Icon Font](#brand-assets--icon-font)
+- [Project Status, Limitations & Security Notes](#project-status-limitations--security-notes)
+- [License](#license)
+
+---
+
+## Overview & What It Does
+
+Running several command-line coding agents side by side — **Claude Code**, **Codex**, **Hermes**, or **agy** (Antigravity CLI) — quickly exposes friction in a plain terminal emulator: panes lose track of which machine or session they belong to, closing a window or dropping Wi-Fi kills a long-running task, pasting a screenshot into a remote SSH agent requires manual `scp` juggling, and reorganizing split layouts takes awkward key combos.
+
+**Astro** solves those everyday workflows *without* forking kitty's C or Python source code. Everything installs cleanly into your user account (`~/.config/kitty`, `~/.local/bin`, `~/.local/share`) as a set of readable configuration files, Python kittens/watchers, shell scripts, and one custom outline icon font (`fonts/AstroPaneControls.ttf`).
+
+| Capability | Status | What It Does |
+| --- | --- | --- |
+| Per-pane title-bar controls | Implemented | Split right/below, Shift full-span column/row, groups 1–4, equalize widths/heights, copy selection, copy last command+output, shortcuts tab, zoom, fold (`‹`), close |
+| Host-first pane titles | Implemented | Leads every title with the active machine: local host, session host, or active `ssh` destination (PR #25) |
+| Agent-aware badges & live titles | Implemented | Recognizes `claude`, `codex`, `hermes` (`hermes-hybrid`), and `agy`; resolves live session titles safely from local metadata or OSC 1337 user vars |
+| Persistent sessions (`shpool`) | Implemented | Shells survive closing a pane, kitty, or SSH connection; auto-reconnect on drop; interactive picker (`Ctrl+Alt+Shift+S`), labels, filtering, idle pruning |
+| Clipboard image & SSH upload | Implemented | Right-click pastes clipboard PNG/JPEG/WebP as a private file path; inside `ssh`, uploads images or copied local files (`text/uri-list`) over a second key-auth connection |
+| Workspace save/restore & export | Implemented | Saves/restores split trees, session names, working directories, and groups (up to 32 panes); exports native kitty session syntax |
+| Animated cat greeting & prompt | Implemented | 10 articulated CPU-only ASCII actions at 12 fps with a persistent shuffle bag; dismisses cleanly on first keystroke; optional custom Bash prompt |
+| Diagnostics & canary CI | Implemented | Read-only `astro-doctor` health checks (`--json`), backup/restore/uninstall in `install.sh`, and weekly upstream kitty canary workflow |
+| Static bilingual website | Implemented | Self-hosted HTML/CSS/JS site at [astro.wutz.io](https://astro.wutz.io/) with interactive Orbit ASCII art and split-layout diagram (EN/DE, light/dark) |
+| Native Wayland hover hints | Not supported | Basic controls passed headless Sway testing ([issue #1](https://github.com/itmitalles-software/astro/issues/1)); hover tooltips remain X11/Xwayland-only via checked XCB queries |
+
+---
+
+## Visual Showcase
+
+Every screenshot and recording below is captured directly from the real Astro terminal, the real `site/` website running locally, or real read-only CLI executions.
+
+### Live Website & Interactive Playground Demo
+
+![Animated preview of the live Astro project website showing the Orbit ASCII portrait, star burst interaction, real terminal capture, and interactive split-layout diagram](docs/media/demo-preview.webp)
+
+**Watch the full video:** [docs/media/demo.mp4](docs/media/demo.mp4) (H.264 `yuv420p`, `1280×720`, 1.1 MB)
+
+### Screenshot Gallery
+
+| Native Terminal Workspace | Live Site Hero (Orbit ASCII Canvas) |
+| :---: | :---: |
+| ![Real unmodified kitty 0.49.2 capture of Astro running a three-pane example workspace with the Zoomies cat greeting](docs/media/screenshot-workspace.png) | ![Live Astro website hero in dark mode showing the Orbit animated ASCII portrait with Astro's single open green eye on the viewer's right](docs/media/screenshot-site-hero.png) |
+| Verified `tools/capture_site.py` capture in kitty `0.49.2` on private Xvfb (`site/assets/workspace.png`). Shows proportional splits, title-bar buttons, GNOME Soft colors, the purple/grey/gold prompt, and the Zoomies preview (`ASTRO / 06`). *Captured prior to PR #25, which added the leading host prefix to pane titles.* | Bilingual project showcase served from `site/` ([astro.wutz.io](https://astro.wutz.io/)). Features the self-hosted **Orbit** Canvas ASCII portrait with orbital stardust streams and Astro's canonical eye orientation. |
+
+| Interactive Split Layout Playground | Light Theme Install Section |
+| :---: | :---: |
+| ![Live Astro website interactive split layout playground showing 5 panes after splitting right and below](docs/media/screenshot-site-playground.png) | ![Live Astro website install section rendered in light theme with source installation commands](docs/media/screenshot-site-install-light.png) |
+| Client-side explanation of Astro's ordinary vs. full-span (`Shift`) split logic — verified against installed kitty layout behavior by `tests/test_site_native_parity.py`. | Theme switching (`System` / `Dark` / `Light`) and language toggle (`EN` / `DE`) without recoloring the terminal capture itself. |
+
+| Real CLI Diagnostics, Greetings & Session Help |
+| :---: |
+| ![Real terminal output of astro-doctor against a staged install, astro_intro.py --list, and astro-session --help](docs/media/screenshot-cli-doctor.png) |
+| Unmodified output from `astro-doctor` run against a temporary staged `./install.sh` directory (English locale, kitty `0.49.2`, all 7 checks passing), followed by `config/astro_intro.py --list` and `bin/astro-session --help`. |
+
+### System Topology Infographic
+
+![Astro Runtime Topology diagram showing launch wrapper, kitty 0.49.2, pane controls, persistent shpool sessions, live agent title sources, SSH input hooks, and verification tooling](docs/media/architecture.svg)
+
+---
+
+## Features in Detail
+
+### Per-Pane Title Bar Controls & Groups
+
+Every pane displays a compact top control bar rendered by `config/window_title_bar.py` using `fonts/AstroPaneControls.ttf` (private-use code points `U+E900`–`U+E90E`):
+
+| Button | Shortcut | Behavior |
+| --- | --- | --- |
+| `+→` / `+↓` | `Ctrl+Alt+R` / `Ctrl+Alt+D` | Split the clicked pane right or below, inheriting its working directory |
+| `Shift` + `+→` / `+↓` | `Ctrl+Alt+Shift+R` / `Ctrl+Alt+Shift+D` | Append a **full-height column** (right) or **full-width row** (bottom), scaling the existing layout proportionally |
+| `▦` | `Ctrl+Alt+P` | Cycle the pane's color group: `none → 1 → 2 → 3 → 4 → none` (Gruvbox-inspired accent colors for grouping, independent of agent badges) |
+| `\|↔\|` | `Ctrl+Alt+=` | Give every pane in the clicked pane's group equal width (or equalize the whole tab along X if ungrouped) |
+| `⇕` | `Ctrl+Alt+Shift+=` | Give every pane in the clicked pane's group equal height (or equalize the whole tab along Y if ungrouped) |
+| Copy | `Ctrl+Shift+C` | Copy the active selection to the clipboard |
+| `>_` | `Ctrl+Alt+O` (`+Shift`: output only) | Copy the last shell command with its output (requires kitty shell integration), or output only with Shift |
+| Keyboard | `Ctrl+Alt+/` | Open kitty's keyboard shortcut reference in a separate tab |
+| Zoom | `Alt+Space` / `Ctrl+Shift+Z` | Temporarily zoom the active pane (kitty `stack` layout) and toggle back |
+| `✕` | `Ctrl+Shift+W` | Close the pane (asks when a job is still running) |
+
+- **Safe equalization:** If equalizing a nested or mixed-size group cannot succeed without resizing unrelated panes or shrinking a pane below one terminal cell, Astro leaves the layout untouched and prints an explanation.
+- **Automatic folding:** Narrow panes fold all buttons except Close behind `‹`. Clicking `‹` toggles the controls open and keeps them open until you click again.
+- **Hover hints (X11/Xwayland):** Tooltips describe the button under the pointer in English or German following the system locale (pin with `en` or `de` in `~/.config/kitty/pane_controls_lang`). Checked XCB queries ensure stale X11 window IDs cannot crash kitty.
+- **GNOME `Alt+Space` note:** GNOME binds `<Alt>space` to the window menu by default. Release it so kitty receives `Alt+Space`:
+  ```sh
+  gsettings set org.gnome.desktop.wm.keybindings activate-window-menu "[]"
+  ```
+
+### Agent-Aware Titles & Host Prefixes
+
+Every pane title starts with the **host** the pane operates on — the local hostname, the configured `shpool` session host, or the destination of an active `ssh` command inside the pane or session. Status markers appear cleanly in the title:
+
+- **Red dot (`●`)**: bell rung (an agent finished a turn or is waiting for input). Jump across tabs/windows with `Ctrl+Alt+B`.
+- **Activity dot (`•`)**: background output arrived since the pane last had focus.
+- **Session glyph (`↻`)**: pane is attached to a persistent `shpool` session (auto-generated IDs like `home-0bd9` are hidden in favor of explicit custom labels or directory names).
+- **Upload arrow (`↑`)**: an SSH screenshot or file upload is currently in progress.
+- **Ellipsis (`…`)**: title truncated safely by Unicode terminal cell width.
+
+| Foreground CLI | Badge | Live Session Title Source |
+| --- | --- | --- |
+| `claude` | `✻ Claude` | `~/.claude/sessions/<pid>.json` (`name` field), also resolved inside local `shpool` sessions |
+| `codex` | `›_ Codex` | `~/.codex/session_index.jsonl` (`thread_name`), matched strictly by exact open session UUID (never guessing from recents) |
+| `agy` | `›_ agy` | Regular `antigravity-cli/annotations/<uuid>.pbtxt` file matching the process's open presence lock (`/rename` refreshes within 2 seconds) |
+| `hermes` (`hermes-hybrid`) | `☤ Hermes` | Foreground process `comm` and `astro.bash` `preexec` hook inside persistent sessions |
+
+All external metadata files are read with `O_NOFOLLOW` and `O_NONBLOCK` (`astro_meta.py:read_regular_file`) so symlinks and FIFOs are never followed or blocked on. Over SSH, `astro-session attach` and `config/astro.bash` propagate `astro_session`, `astro_host`, `astro_agent`, `astro_label`, and `astro_title` via `OSC 1337 SetUserVar` escape sequences.
+
+### Clipboard Screenshots & SSH File Uploads
+
+Standalone configuration in `config/ssh_input.conf` (reusable in any kitty setup alongside `astro_clipboard.py` and `astro_remote.py`) bridges GUI screenshots and CLI agents:
+
+- **Right click (local pane):** Extracts a `PNG`, `JPEG`, or `WebP` image from the clipboard (via `wl-paste` on Wayland or `xclip` on pure X11), saves it privately (`0700` dir / `0600` file) under `${XDG_CACHE_HOME:-~/.cache}/astro/clipboard/`, and pastes the quoted file path without replacing the clipboard. Falls back cleanly to normal text paste if no valid image exists.
+- **Middle click:** Pastes the primary X11/Wayland text selection even inside mouse-aware full-screen TUIs.
+- **Over SSH (`ssh` in foreground):** Right click, `Ctrl+Shift+V`, and `Ctrl+V` detect an active clipboard image or a single local file copied as `text/uri-list`, open a **second SSH connection** inheriting only connection options (with `BatchMode=yes`, `ConnectTimeout=5`, `ClearAllForwardings=yes`, `PermitLocalCommand=no`, `RemoteCommand=none`, `RequestTTY=no`), upload the file to the remote private cache, and paste the remote path. A left click on a link opens it on the local desktop even when a remote TUI grabs the mouse.
+- **Bounded safety:** Streaming reads are capped at **64 MiB** with a 5-second timeout; invalid signatures fail closed; clipboard producer process groups are terminated after reading. Local and remote caches retain up to **50 recent files** from the last **7 days**.
+
+### Animated Cat Greetings & Bash Prompt
+
+The mascot is based on **Astro**, a real long-haired brown/grey tabby with tall ears, a dark forehead `M`, a pink nose, and a cream ruff. Astro's closed eye is always on the **viewer's left**, and the single open pale-green eye is always on the **viewer's right** — preserved consistently across the icon, the website Orbit canvas, and every ASCII pose. (Reference photos are personal and not distributed in this repository.)
+
+Opening a new interactive Bash pane plays one of **10 CPU-only articulated cat actions** at 12 fps (`config/astro_intro.py`), coordinated across simultaneous panes with a best-effort persistent shuffle bag (locks waited on for at most 200 ms; symlinks rejected):
+
+`01 First contact` · `02 Cursor hunt` · `03 Star jump` · `04 Tail chase` · `05 Cat nap` · `06 Zoomies` · `07 Grooming` · `08 Yarn physics` · `09 Box inspector` · `10 Window watch`
+
+The greeting adds no scrollback, exits immediately on your first keypress without consuming it, and skips `bash -ic` command panes, descendant shells, tiny panes, redirected stdout, and `TERM=dumb`.
+
+The Bash prompt (`config/astro_prompt.bash`) preserves `user@host:path$` with targeted RGB roles (scoped solely to interactive kitty / session Bash shells): purple username (`#a76fc1`), grey `@` and `:` (`#9a968f`), golden host (`#fabd2f`), neutral path (`#bebdba`), and soft gold `$` (`#caaa68`). Each prompt also emits escape sequences to reset stray mouse, focus, or kitty keyboard protocol modes left behind if an SSH TUI crashes. `config/astro.bash` loads kitty's native shell integration for `astro-shell` and `shpool` shells and wraps `nvtop` with `TERM=xterm-256color` when `xterm-kitty` is absent from system terminfo (so `cap_perfmon`-enabled binaries still run).
 
 ```sh
-# Disable greetings for terminals started from this environment.
-export ASTRO_ANIMATION=off
-# Alternatively set `env ASTRO_ANIMATION=off` in kitty.conf.
-# REDUCE_MOTION=1 also disables them; NO_COLOR disables their colors.
-
-# List or preview a specific effect (1–10).
+# List or preview a specific greeting animation (1–10)
 python3 ~/.config/kitty/astro_intro.py --list
 python3 ~/.config/kitty/astro_intro.py --effect 6 --duration 3
-```
 
-**Astro Bash prompt**
-
-The familiar `user@host:path$` layout uses the owner's reference colors:
-purple username (`#a76fc1`), grey `@` and colon (`#9a968f`), golden hostname
-(`#fabd2f`), a quiet neutral path (`#bebdba`) and a softer gold prompt symbol
-(`#caaa68`). These explicit RGB roles affect only the prompt; applications keep
-the GNOME Soft ANSI palette and the neutral `#191919` background.
-This is scoped to interactive Kitty Bash sessions; other terminals
-are unchanged. Readline wrapping and kitty's native shell integration remain
-intact. kitty adds that integration only to a shell it starts itself, so
-`astro.bash` loads it for shells started by `astro-shell` and for session
-shells: prompt marks work, and a new pane opens in the session's current
-directory. Set `ASTRO_SHELL_INTEGRATION=off` to skip it. In interactive Kitty shells where `TERM` is `xterm-kitty`, Astro also
-defines a lightweight `nvtop` wrapper (`TERM=xterm-256color`) unless you already
-define `nvtop`, so capability-enabled `nvtop` binaries (`cap_perfmon`) work when
-`xterm-kitty` is not installed in system-wide terminfo. Set `ASTRO_PROMPT=off`
-to keep your existing prompt; `NO_COLOR` or a dumb terminal selects a plain
-prompt. To update an already open Bash shell, run:
-
-```sh
+# Reload prompt styling inside an already open Bash shell
 source ~/.config/kitty/astro_prompt.bash
 ```
 
-**Pane controls in every title bar**
+### GNOME Soft Theme & Workspace Layout
 
-| Control | Shortcut | Action |
-| --- | --- | --- |
-| `+→` / `+↓` | `Ctrl+Alt+R` / `Ctrl+Alt+D` (`+Shift`: column / row) | Open a terminal to the right / below in the current directory |
-| `▦` | `Ctrl+Alt+P` | Cycle the pane's group: none → 1 → 2 → 3 → 4 → none (colored) |
-| `\|↔\|` | `Ctrl+Alt+=` | Give every pane of this group the same width |
-| `⇕` | `Ctrl+Alt+Shift+=` | Give every pane of this group the same height |
-| copy | `Ctrl+Shift+C` | Copy the selection |
-| `>_` | `Ctrl+Alt+O` (`+Shift`: output only) | Copy the last shell command with its output (or `Ctrl+Alt+Shift+O` for output only) |
-| keyboard | `Ctrl+Alt+/` | Show kitty's keyboard shortcuts in a separate tab |
-| zoom | `Alt+Space` / `Ctrl+Shift+Z` | Zoom the pane (stack layout) and back |
-| `✕` | `Ctrl+Shift+W` | Close the pane (asks when a job is running) |
+- **GNOME Soft palette** (`config/kitty.conf`): Keeps GNOME Terminal 3.58.0's neutral `#191919` background and `#bebdba` foreground while softening bright highlights by up to 15% and default text by 10% (preserving at least 4.5:1 contrast). Exact baseline and softened hex tables live in `tests/fixtures/gnome-palette.json` and `tests/fixtures/gnome-soft-palette.json`.
+- **Default startup workspace** (`config/sessions/default.conf`): Launches three equal columns — **Claude Code** (top), **Hermes** (middle), and **Codex** (bottom) — plus a narrow monitor column (`htop` + shell) on the right. Every command falls back to a login shell on exit if a CLI is not installed. Upgrades never overwrite your edited `sessions/default.conf` unless you set `ASTRO_REPLACE_SESSION=1`.
+- **Workspaces & export** (`config/astro_layout.py`): `Ctrl+Alt+W` / `Ctrl+Alt+Shift+W` save and restore the current `splits` layout (tree, session names, working directories, and pane groups; up to 32 panes / 256 KiB) to `${XDG_CACHE_HOME:-~/.cache}/astro/workspace.json` (`0600`). The script also supports named profiles, multi-tab snapshots, and native kitty session export via `--list` and `--export [NAME]`.
 
-Note: on GNOME desktops, `<Alt>space` is bound by default to the window menu
-(`org.gnome.desktop.wm.keybindings activate-window-menu`), which intercepts
-`Alt+Space` before kitty receives it. Run
-`gsettings set org.gnome.desktop.wm.keybindings activate-window-menu "[]"`
-to let `Alt+Space` reach Astro directly.
+---
 
-Additional keyboard shortcuts:
+## Architecture & How It Works
 
-- `Ctrl+Alt+B`: jump to the next pane awaiting input (or with unseen activity
-  since last focus) across tabs and windows.
-- `Ctrl+Alt+W` / `Ctrl+Alt+Shift+W`: save and restore the current splits layout
-  (tree, session names, working directories, and pane groups) to
-  `${XDG_CACHE_HOME:-~/.cache}/astro/workspace.json` (private `0600` file, up to
-  32 panes). Restoring opens a new tab and reconnects saved persistent sessions.
-  `config/astro_layout.py` also supports named profiles (`save_workspace <name>`,
-  `save_all_workspace <name>` for multi-tab snapshots, `restore_workspace <name>`)
-  and exporting saved or live splits layouts to native Kitty session syntax
-  (`python3 config/astro_layout.py --list`, `--export [name]`).
+### Runtime Topology
 
-Ordinary `+→` and `+↓` clicks split the clicked pane right or below. Shift-clicking
-(or `Ctrl+Alt+Shift+R` / `Ctrl+Alt+Shift+D`) adds a full-height column at the tab's
-right edge or a full-width row at its bottom, respectively, scaling the existing
-layout while preserving its proportions.
-Move between terminals with `Alt+arrow keys` (or `Alt+Shift+arrow keys`), jump to
-one with `Alt+1` … `Alt+9`, or pick one by label with `Ctrl+Shift+Space`.
-New terminals are persistent sessions, `Ctrl+Alt+N` opens a plain one, and
-`Ctrl+Alt+Shift+S` picks up a running session (see Persistent sessions below).
-New terminals inherit the clicked pane's working directory. Only the "Codex below"
-launcher button is removed; running Codex panes and their title badges remain unchanged.
+```mermaid
+flowchart LR
+    Launcher["bin/astro (launcher wrapper)"] --> Kitty["kitty 0.49.2 (unmodified, X11/Xwayland)"]
+    Kitty --> Config["config/kitty.conf (GNOME Soft, splits, keymaps)"]
+    Kitty --> TitleBar["config/window_title_bar.py (top bar + watcher)"]
+    Kitty --> Shell["bin/astro-shell (default shell entry)"]
+    Kitty --> Input["config/ssh_input.conf (clipboard + SSH)"]
 
-**Reload without restarting:** press Ctrl+Shift+F5 to reload configuration and
-refresh cached pane controls. When upgrading from the previous default binding,
-press it twice: the first reload installs the new binding; the second refreshes
-the title bars. Existing panes and running jobs remain open.
-Reload also releases cached pointer backends so native-pointer fixes take effect
-without restarting the terminal.
+    TitleBar --> Meta["config/astro_meta.py (host, labels, widths)"]
+    TitleBar --> Proc["config/astro_proc.py (/proc + 2s cache)"]
+    TitleBar --> Layout["config/astro_layout.py (splits + workspaces)"]
+    TitleBar --> Font["fonts/AstroPaneControls.ttf (U+E900-U+E90E)"]
 
-- **Groups:** equalizing changes only the panes of the clicked pane's group;
-  every other pane keeps its size. On an ungrouped pane the buttons equalize
-  the whole tab along that axis only. Some nested or mixed-size groups cannot
-  be equalized without resizing other panes; Astro leaves the layout untouched
-  and explains why rather than applying a partial change.
-- **Folding:** when the title would otherwise be cut, all controls except close
-  fold behind `‹`. Click it to unfold; the controls stay open until you click
-  the fold button again. Moving the pointer away does not close them.
-- **Host:** every title starts with the machine the pane works on: this one, the
-  session host, or the destination of an `ssh` running in the pane or session.
-- **Hover hints:** the title bar describes the control under the pointer.
-  Hints are English or German, following the system locale; put `de` or `en`
-  into `~/.config/kitty/pane_controls_lang` to pin a language.
+    Shell --> Session["bin/astro-session (local or SSH)"]
+    Session --> Shpool["shpool daemon (persistent PTYs)"]
+    Shpool --> Bash["config/astro.bash (prompt + intro + integration)"]
 
-**Agent-aware panes**
-
-- Panes running `claude`, `codex` or `hermes` get a neutral GNOME-colored badge
-  (✻ Claude, ›_ Codex, ☤ Hermes). Codex session ids give way to the working
-  directory.
-- `agy` panes show their session's `/rename` title. Astro reads only the regular
-  title annotation file associated with that process's open presence lock;
-  renames refresh within two seconds, including when several sessions share a
-  directory. Claude Code panes resolve their session title from
-  `~/.claude/sessions/<pid>.json`, including inside local `shpool` sessions.
-  Codex panes resolve their `thread_name` from `~/.codex/session_index.jsonl`
-  by exact UUID (never guessing from recents). Over SSH, `astro-session attach`
-  also syncs `astro_host`, `astro_label` and `astro_title` user variables.
-- Pane-control logic is split into `window_title_bar.py` (rendering/clicks),
-  `astro_meta.py` (shared metadata/labels/widths), `astro_proc.py` (`/proc`,
-  `shpool` and agent resolution), and `astro_layout.py` (split equalization,
-  attention jump, workspaces and Kitty session export).
-- A red dot marks a pane whose program rang the bell (an agent finished or
-  waits for input); `•` marks background output since the pane last had focus;
-  `↑` marks an active SSH image upload. Truncated titles end with `…`.
-
-**Configuration** (`config/kitty.conf`)
-
-- Splits layout with proportional sizing, a 3 × 3 agent workspace session
-  (`config/sessions/default.conf`) plus a monitor column.
-- GNOME Soft retains GNOME Terminal 3.58.0's color family while blending bright
-  highlights up to 15% toward the background and default text by 10%. Already
-  dark colors are not dimmed further; modified colors keep at least 4.5:1 contrast
-  against the background. The original neutral background `#191919` stays fixed.
-  Original and softened palettes are recorded in `tests/fixtures/gnome-palette.json`
-  and `tests/fixtures/gnome-soft-palette.json`. Default text is `#bebdba`, with
-  GNOME blue `#2a7bde`. No GNOME desktop theme switching is implied.
-  Rounded tabs (shown from two tabs on), dimmed inactive panes,
-  beam cursor with a short trail, hover-only link underlines.
-- Desktop notification when a long shell command finishes in an unfocused
-  pane; trailing spaces are stripped when copying from TUIs.
-- **Right click:** paste a PNG, JPEG or WebP screenshot/image from the clipboard
-  as a quoted file path into the clicked pane; otherwise paste clipboard text.
-  Agent CLIs can read the image at that path. This does not emulate a native
-  image attachment.
-- **Middle click:** paste the primary text selection, including in mouse-aware
-  TUIs. Both mouse bindings take precedence over application mouse handling.
-  Ctrl+Shift+V keeps kitty's native clipboard behavior outside SSH.
-- **Over SSH:** in a pane running an `ssh` client, right click, Ctrl+Shift+V
-  and Ctrl+V upload a clipboard image (PNG, JPEG or WebP) — or a single local
-  file copied as `text/uri-list` — over a second connection with the same
-  options and paste the remote path, so remote agent CLIs attach it like a
-  local file (the original local file is never deleted). While uploading, the
-  pane title shows `↑`. A left click on a link opens it on this machine, even when
-  a full-screen TUI owns the mouse; the program still receives the click.
-  Text pastes and remote OSC 52 clipboard writes work as usual. The second
-  connection must log in without a prompt (key or agent); a failed upload shows
-  an error and pastes nothing. Only the outermost `ssh` is known, so with nested
-  sessions the image lands on the first host. `config/ssh_input.conf` with both
-  kittens can be included from a kitty that does not use Astro.
-- **Persistent sessions:** every new terminal (startup window, Ctrl+Shift+Enter,
-  `+→`/`+↓`) is a session whose shell keeps running when its pane, kitty or
-  the SSH connection closes, for example when the laptop you work from
-  suspends; Ctrl+Alt+N opens a plain terminal instead. After a dropped
-  connection a pane reconnects to its session by itself. Ctrl+Alt+Shift+S opens
-  a pane that lists the running sessions to pick one up (or start one), with
-  the screen restored; picking up a session shown elsewhere takes it over.
-  Sessions live on the machine named in `astro_session_host` next to
-  `kitty.conf` (an ssh destination such as `base`), or on this machine, so a
-  laptop and the workstation see the same sessions. The pane header marks
-  persistent sessions with `↻`, hides auto-generated placeholder IDs such as
-  `home-0bd9`, shows explicit custom session names, and resolves local `shpool`
-  foreground agents and titles (`claude`, `agy`, `codex`, `hermes`).
-  `astro-session list` and `pick` show those real display names too, and
-  `astro-session attach` accepts a session ID or unique display name. Without
-  shpool and without a session host, terminals stay plain login shells; `env
-  ASTRO_SESSIONS=off` in `kitty.conf` keeps them plain. See
-  [Persistent sessions](#persistent-sessions) for the one-time setup;
-  `config/astro_sessions.conf` with `astro_sessions.py` can be included from a
-  kitty that does not use Astro.
-
-Screenshots stay in `${XDG_CACHE_HOME:-~/.cache}/astro/clipboard` with private
-permissions. When saving a new image, Astro retains up to 50 recent
-`screenshot-*.{png,jpg,webp}` files from the last 7 days and prunes older or excess
-regular image files automatically so earlier pasted paths in active
-sessions keep working without unbounded disk growth. The
-clipboard itself is never replaced. Image extraction requires `wl-paste`
-(`wl-clipboard`) in a Wayland desktop, or `xclip` in a pure X11 session.
-Reads are limited to 64 MiB while streaming, with a five-second deadline;
-oversized payloads, data without a valid PNG/JPEG/WebP signature or unavailable
-clipboard owners fall back to native clipboard text.
-An incomplete file is removed if writing or closing it fails.
-Clipboard producer process groups are terminated on completion or failure, so
-a wrapper's background pipe owner cannot outlive a completed image read.
-
-Terminal programs may read the normal system clipboard without a permission
-dialog (`clipboard_control ... read-clipboard`). This also includes programs
-running remotely over SSH, so only use trusted programs when the clipboard may
-contain sensitive data. Reading the primary selection still requires permission;
-paste-safety confirmations remain enabled.
-
-## Tests
-
-Run the standard source, shell-syntax and unit checks from the repository root:
-
-```sh
-python3 tools/check.py
+    Proc --> Agents["Agent metadata (claude, codex, agy, hermes)"]
+    Input --> Clip["config/astro_clipboard.py & astro_remote.py"]
 ```
 
-The runner uses kitty's Python runtime for unit tests and clears display variables
-for those tests. ShellCheck runs when installed; `--require-shellcheck` makes it
-mandatory. Full verification also rebuilds assets in a temporary clone and runs
-real mouse input against a private Xvfb, never the owner's desktop:
+### Agent Launch, Session Reconnect & Title Flow
 
-```sh
-python3 tools/check.py --require-shellcheck --assets --integration
+```mermaid
+sequenceDiagram
+    participant User as User / Desktop
+    participant Launch as bin/astro
+    participant Shell as bin/astro-shell
+    participant Sess as bin/astro-session (shpool)
+    participant Hook as config/astro.bash
+    participant Bar as window_title_bar.py
+
+    User->>Launch: Open Astro (or press Ctrl+Alt+S)
+    Launch->>Launch: Seed /resume (timeout-guarded; skipped for info flags)
+    Launch->>Shell: Start pane inside kitty 0.49.2
+    alt astro_session_host configured or local shpool available
+        Shell->>Sess: new --dir PWD --name dir-xxxx (auto-reconnects on SSH exit 255)
+        Sess-->>Bar: Emit OSC 1337 astro_session, astro_host, astro_agent, astro_title
+    else no shpool / host or ASTRO_SESSIONS=off
+        Shell->>User: exec /bin/bash --login
+    end
+    User->>Hook: Run claude / codex / agy / hermes / ssh
+    Hook-->>Bar: Report agent or ssh destination via OSC 1337 SetUserVar
+    Bar->>Bar: Resolve live session title (2s cache, O_NOFOLLOW) and render top bar
 ```
 
-The asset check needs the system Python with PyGObject, Rsvg, Cairo and fontTools.
-The integration check needs Xvfb and libXtst; `--kitty`, `--xvfb` and
-`--xvfb-library-path` support private tool installations. It verifies stale X11
-IDs, reloads, normal and Shift splits, source directories, existing processes
-and layout proportions. It starts no real agent CLIs and touches no desktop
-clipboard. GitHub Actions configures the same checks with a checksum-pinned Kitty
-0.49.2 binary and a commit-pinned checkout action.
-Whitespace checks cover all tracked source, including in a clean CI checkout.
-Shell syntax and ShellCheck also inspect the installer body actually executed
-by the lock-owning launcher, not just its outer here-document wrapper. Website
-artifact, native/diagram parity and Node website unit tests run automatically
-when Node.js is available; see [docs/website.md](docs/website.md) for browser QA.
+### Installer Safety & Health Pipeline
 
-To run only the unit suite directly:
-
-```sh
-kitty +runpy 'import unittest; r = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.discover("tests")); raise SystemExit(not r.wasSuccessful())'
+```mermaid
+flowchart TD
+    Start["./install.sh"] --> Lock["tools/install_bash_hook.py (private lock)"]
+    Lock --> Preflight["Validate sources, targets, symlinks & bashrc markers"]
+    Preflight --> Backup["Create private 0700 backup dir next to kitty.conf"]
+    Backup --> Copy["Copy config/, bin/*, icons, desktop entry & icon font"]
+    Copy --> Hook["Atomic update of managed Bash hook block"]
+    Hook --> Refresh["Refresh desktop DB, icon cache & font cache"]
+    Refresh --> Verify["Run astro-doctor (--json) to verify 7 health checks"]
+    Verify --> Upgrade["Preserve sessions/default.conf & reload via Ctrl+Shift+F5"]
 ```
 
-## Requirements
+### Repository Structure
 
-- Python **3.10+** for installation and the optional startup greetings, plus Bash;
-  the renderer uses only the standard library and does not use the GPU.
-- kitty **0.49.2**. The title-bar mouse handler, `Window._title_bar_screen`
-  and the splits layout internals are not public APIs; check Astro after every
-  kitty upgrade.
-- Linux with kitty on X11 (`linux_display_server x11`, also under Xwayland).
-  An isolated native Wayland run with headless Sway and Kitty 0.49.2 verified
-  controls, splits, reload, clipboard and dummy-agent badges; [issue #1](https://github.com/itmitalles-software/astro/issues/1)
-  records that bounded result. This does not verify real GNOME/KDE desktops,
-  decorations or a GPU/hardware matrix. Hover hints remain X11-only.
-  On X11, hover hints use checked XCB queries so a stale ID cannot terminate Kitty.
-- Optional: Python 3 with [fontTools](https://github.com/fonttools/fonttools)
-  to rebuild the icon font.
+```text
+astro/
+├── assets/                   # Canonical app icon (astro.svg, 32-512 px PNG), astro-logo.svg, astro.desktop
+├── bin/
+│   ├── astro                 # Desktop launcher (seeds /resume safely, sets --class=astro)
+│   ├── astro-doctor          # Read-only health check (version, APIs, files, hook, PATH, clipboard, shpool)
+│   ├── astro-session         # Persistent session manager CLI wrapping shpool
+│   └── astro-shell           # Default pane shell (local/SSH shpool with reconnect & plain-shell fallback)
+├── config/
+│   ├── kitty.conf            # Main kitty config (splits, GNOME Soft, tabs, bells, shortcuts)
+│   ├── window_title_bar.py   # Custom top title bar, buttons, folding, groups & XCB hover hints
+│   ├── reload_pane_controls.py # Reload helper invoked by Ctrl+Shift+F5
+│   ├── astro_meta.py         # Shared host/SSH parsing, labels JSON, Unicode width & agent title readers
+│   ├── astro_proc.py         # /proc scanning and local shpool PID / foreground agent cache
+│   ├── astro_layout.py       # Full-span Shift splits, group equalize, attention jump & workspace CLI
+│   ├── astro_clipboard.py    # Local image paste & SSH upload kitten (64 MiB cap, cache pruning)
+│   ├── astro_remote.py       # SSH-only link click, Ctrl+V & Ctrl+Shift+V interceptors
+│   ├── ssh_input.conf        # Standalone include for clipboard/SSH bindings
+│   ├── astro_sessions.py     # Ctrl+Alt+S / Ctrl+Alt+Shift+S session kittens
+│   ├── astro_sessions.conf   # Standalone include for session keybindings
+│   ├── astro_intro.py        # 10 articulated CPU-only ASCII cat greetings
+│   ├── astro.bash            # Managed Bash hook (prompt, greeting, shell integration, nvtop, preexec)
+│   ├── astro_prompt.bash     # Scoped RGB PS1 prompt + TUI mode reset
+│   └── sessions/default.conf # Default 3x3 agent workspace + monitor column
+├── docs/
+│   ├── media/                # README SVG banner, topology diagram, screenshots & demo video/WebP
+│   └── website.md            # Website QA, artifact rules, capture & Pages deployment guide
+├── fonts/
+│   └── AstroPaneControls.ttf # Reproducible outline icon font (U+E900-U+E90E)
+├── site/                     # Static bilingual website served at https://astro.wutz.io/
+├── tests/                    # Unit, safety, concurrency, layout, native parity & Node site tests
+├── tools/
+│   ├── check.py              # Unified check runner (compile, shell, unit, Node, assets, Xvfb)
+│   ├── capture_site.py       # Private kitty/Xvfb capture script for site/assets/workspace.png
+│   ├── smoke_test.py         # Real mouse-click integration test on private Xvfb
+│   ├── install_bash_hook.py  # Lock-owning installer body & atomic managed .bashrc hook tool
+│   ├── build_brand.py        # Rebuild brand SVG/PNG icons via PyGObject/Rsvg/Cairo
+│   ├── build_pane_icons.py   # Rebuild fonts/AstroPaneControls.ttf via fontTools
+│   ├── check_assets.py       # Reproducible byte-for-byte font & asset validator
+│   └── check_site_browser.mjs # Headless Chromium QA harness (themes, viewports, a11y, ASCII perf)
+├── .github/workflows/        # checks.yml, kitty-canary.yml (weekly), pages.yml
+├── install.sh                # Installer with --restore, --uninstall & staging env vars
+└── LICENSE                   # GNU General Public License v3.0 or later
+```
 
-## Install
+---
+
+## Getting Started
+
+### Requirements
+
+- **Linux** with kitty running on **X11 / Xwayland** (`linux_display_server x11`).
+- **kitty `0.49.2`** (installed separately). Because `window_title_bar.py` relies on internal APIs (`Boss.handle_window_title_bar_mouse`, `Window._title_bar_screen`, `Pair.serialize`/`unserialize`, `WindowTitleData`), verify with `astro-doctor` after every kitty upgrade.
+- **Bash** and **Python 3.10+** (standard library only at runtime; no GPU used for greetings).
+- **Clipboard helpers (for image paste):** `wl-clipboard` (`wl-paste` / `wl-copy`) on Wayland or `xclip` on pure X11, plus GNU `timeout` (`coreutils`).
+- **Optional:** [`shpool`](https://github.com/shell-pool/shpool) for persistent sessions; `fontTools` to rebuild `AstroPaneControls.ttf`; PyGObject + Rsvg + Cairo to rebuild brand PNGs; `shellcheck`, `Xvfb`, and `libXtst` for full local CI checks.
+
+### Installation & Upgrades
 
 ```sh
 git clone https://github.com/itmitalles-software/astro.git
@@ -296,145 +329,231 @@ cd astro
 ./install.sh
 ```
 
-The installer copies `config/` into `~/.config/kitty` (or
-`$KITTY_CONFIG_DIRECTORY`), backs up replaced files, installs the icon font,
-Astro's desktop entry, application icons and `~/.local/bin/astro`. It adds one
-managed, Kitty-only source block to `~/.bashrc` (backed up first). It keeps your
-shell and aliases unchanged, applies Astro's prompt palette only in Kitty, and
-does not modify other terminal emulators. Source files and Bash hook markers are
-validated before replacing user files, including write access when the hook needs
-an update. An already-current read-only hook requires no write. The update is atomic and preserves
-managed-dotfile symlinks, existing permissions and unrelated line endings.
-Installation locks reject concurrent runs sharing configuration, data or launcher
-directories and the managed Bash hook. Concurrent hook edits are detected before
-replacement. Output destinations are checked before installed files are replaced;
-outputs must not overwrite the source checkout, including through a symlinked
-parent directory or an `ASTRO_BASHRC` target inside the checkout.
-Backup directories are private (0700); failures after installation starts remove
-any half-written destination file, print the backup location and show the exact
-`./install.sh --restore BACKUP_DIR` command to restore backed-up files, symlinks
-and `.bashrc`, or `./install.sh --uninstall` to remove installed Astro files and
-the managed Bash hook while preserving `sessions/default.conf`. Run `astro-doctor`
-(or `astro-doctor --json`) at any time for a read-only check of the kitty
-version, internal APIs, installed files, Bash hook, `PATH`, clipboard tools, and
-`shpool` health (including a warning at 10+ idle detached sessions). To remove
-only the managed Bash hook block, run:
+Open **Astro** from your desktop application launcher, or run:
 
 ```sh
-python3 tools/install_bash_hook.py --remove ~/.bashrc
+"$HOME/.local/bin/astro"
 ```
 
-A weekly GitHub Actions canary workflow (`.github/workflows/kitty-canary.yml`)
-also checks the latest upstream Kitty release against `astro-doctor` and the
-unit suite so API breaks show up early.
+Add `~/.local/bin` to your `PATH` if you want to invoke `astro`, `astro-session`, and `astro-doctor` directly.
 
-This is a bounded restore mechanism, not a full filesystem CAS or
-power-loss transaction.
+**What `./install.sh` does (no `sudo` required):**
 
-**Upgrades preserve `sessions/default.conf`**, including your personal pane layout.
-The sample workspace is only copied on first installation. To deliberately reset
-it to the sample, use `ASTRO_REPLACE_SESSION=1 ./install.sh`; the previous session
-is backed up first. No running panes are closed. For a staged
-install, set `KITTY_CONFIG_DIRECTORY`, `XDG_DATA_HOME`, `ASTRO_BIN_DIRECTORY`
-and `ASTRO_BASHRC` to staging paths.
-`./install.sh --help` only prints help; unknown arguments fail without installing.
+- Takes private install locks via `tools/install_bash_hook.py` and validates every source, target, and `.bashrc` hook marker before modifying user files.
+- Moves replaced files into a private (`0700`) timestamped backup directory next to `kitty.conf` (`astro-backup-YYYYMMDD-HHMMSS-PID`).
+- Copies `config/` into `~/.config/kitty` (`$KITTY_CONFIG_DIRECTORY`), installs `AstroPaneControls.ttf`, icons (`32`–`512 px` + scalable SVG), `astro.desktop`, and `bin/{astro,astro-session,astro-shell,astro-doctor}` into `~/.local/bin`.
+- Adds one managed, kitty-scoped source block (`# >>> Astro greeting >>>`) to `~/.bashrc`, preserving existing symlinks, permissions, and line endings.
+- **Preserves `sessions/default.conf` on upgrades** and never closes running panes.
 
-Open **Astro** from the application launcher, or run `astro`. At each app
-start, the launcher copies the literal `/resume` (without a newline) into the
-clipboard and primary selection (set `ASTRO_SEED_CLIPBOARD=off` to disable).
-Opening another pane or tab does not overwrite
-the clipboard again. Kitty informational options, including help, version and
-debugging output, its `@` / `+` command modes, and unsupported `-c`/`-o`
-short-option cluster prefixes (which trigger a native parser crash in Kitty
-0.49.2) bypass clipboard initialization and are passed through unchanged.
-Info-looking text used as another option's value does not turn an ordinary
-launch into an informational invocation.
-Each clipboard command has a two-second deadline (override with
-`ASTRO_CLIPBOARD_TIMEOUT`, positive decimal seconds up to 30 with at most six
-fractional digits and an optional `s`). An invalid override skips initialization;
-missing GNU `timeout` skips initialization instead of
-running an unbounded helper. Clipboard failure never prevents the terminal from opening.
-New Kitty processes use `kitty.app.png` as their window icon. Existing processes may
-need a restart before their icon changes; no running sessions are closed by
-the installer.
+**Reloading, restoring, staging, and uninstalling:**
 
-## Persistent sessions
+```sh
+# Reload open kitty windows without restarting (press twice when upgrading from an older default binding)
+# Keybinding: Ctrl+Shift+F5
 
-Sessions are kept by [shpool](https://github.com/shell-pool/shpool), which
-holds the shell without multiplexing: scrollback, mouse, splits and the pane
-header stay with kitty. On the machine that keeps the sessions:
+# Reset sessions/default.conf to the bundled 3x3 sample (backs up previous file first)
+ASTRO_REPLACE_SESSION=1 ./install.sh
 
-```bash
+# Restore everything from a backup directory printed by the installer
+./install.sh --restore ~/.config/kitty/astro-backup-YYYYMMDD-HHMMSS-PID
+
+# Uninstall Astro files and the managed .bashrc hook (keeps sessions/default.conf)
+./install.sh --uninstall
+
+# Remove only the managed .bashrc hook block
+python3 tools/install_bash_hook.py --remove ~/.bashrc
+
+# Staged install into temporary directories (leaves $HOME untouched)
+KITTY_CONFIG_DIRECTORY=/tmp/stage/config \
+XDG_DATA_HOME=/tmp/stage/data \
+ASTRO_BIN_DIRECTORY=/tmp/stage/bin \
+ASTRO_BASHRC=/tmp/stage/bashrc \
+./install.sh
+```
+
+> [!NOTE]
+> At app startup, `bin/astro` seeds `/resume` (no newline) into both clipboard and primary selections with a 2-second deadline (`ASTRO_SEED_CLIPBOARD=off` disables this). Informational kitty flags (`--help`, `--version`, `--debug-*`), `+`/`@` utility modes, and value-less `-c`/`-o` short-option cluster prefixes (which crash kitty `0.49.2`) bypass seeding and are passed straight through.
+
+### Keyboard & Mouse Reference
+
+| Shortcut / Gesture | Action |
+| --- | --- |
+| `Ctrl+Shift+Enter` / `Ctrl+Alt+A` | Open a new persistent session pane in the current directory |
+| `Ctrl+Alt+N` | Open a plain login shell (`/bin/bash --login`) without a session |
+| `Ctrl+Alt+S` | Open a pane on a new persistent session (`astro_sessions.conf`) |
+| `Ctrl+Alt+Shift+S` | Open the interactive session picker (`astro-session pick`) |
+| `Ctrl+Shift+T` | Open a new tab in the current directory |
+| `Ctrl+Alt+R` / `Ctrl+Alt+D` | Split right / below in the current directory |
+| `Ctrl+Alt+Shift+R` / `Ctrl+Alt+Shift+D` | Add a full-height right column / full-width bottom row |
+| `Ctrl+Alt+P` | Cycle pane group (`none → 1 → 2 → 3 → 4 → none`) |
+| `Ctrl+Alt+=` / `Ctrl+Alt+Shift+=` | Equalize group widths / heights (or whole tab when ungrouped) |
+| `Ctrl+Alt+O` / `Ctrl+Alt+Shift+O` | Copy last command + output / output only |
+| `Ctrl+Alt+B` | Jump to the next pane needing attention or with unseen activity |
+| `Ctrl+Alt+W` / `Ctrl+Alt+Shift+W` | Save / restore splits workspace (`workspace.json`) |
+| `Ctrl+Alt+G` / `Ctrl+Shift+L` | Switch to `grid` layout / cycle layouts |
+| `Alt+Space` / `Ctrl+Shift+Z` | Zoom active pane (`stack` layout) and back |
+| `Ctrl+Home` | Reset window size and equalize layout |
+| `Alt+Arrows` / `Alt+Shift+Arrows` | Move focus to neighboring pane |
+| `Alt+1` … `Alt+9` | Jump directly to pane 1–9 |
+| `Ctrl+Shift+Space` | Label every visible pane for quick selection |
+| `Ctrl+Alt+/` | Open kitty keyboard shortcuts in a new tab |
+| `Ctrl+Shift+F5` | Reload `kitty.conf` and refresh cached pane controls |
+| `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy selection / paste clipboard (or upload image/file inside `ssh`) |
+| `Ctrl+V` (inside `ssh`) | Upload clipboard image or local file (`text/uri-list`) over SSH |
+| Right click | Paste clipboard image as private file path; otherwise paste text (uploads over `ssh`) |
+| Middle click | Paste primary text selection even in mouse-aware TUIs |
+| Left click on link (inside `ssh`) | Open link on the local desktop even when a remote TUI grabs the mouse |
+| `F11` | Toggle fullscreen |
+
+### Configuration & Environment Variables
+
+| Variable / File | Scope | Effect |
+| --- | --- | --- |
+| `ASTRO_ANIMATION=off` | Shell / `kitty.conf` | Disable startup cat greetings (`off`, `0`, `false`) |
+| `REDUCE_MOTION=1` | Shell / `kitty.conf` | Disable startup cat greetings and website motion |
+| `NO_COLOR` | Shell | Disable colors in greetings, prompt, and `astro-doctor` (cleared by default in `kitty.conf`) |
+| `ASTRO_PROMPT=off` | Shell | Keep your existing `PS1` instead of Astro's prompt colors |
+| `ASTRO_SHELL_INTEGRATION=off` | Shell | Skip loading kitty shell integration in `astro-shell` / `shpool` shells |
+| `ASTRO_SESSIONS=off` | Shell / `kitty.conf` | Always open plain login shells instead of `shpool` sessions |
+| `ASTRO_SEED_CLIPBOARD=off` | `bin/astro` | Skip copying `/resume` into the clipboard on app launch |
+| `ASTRO_CLIPBOARD_TIMEOUT` | `bin/astro` | Deadline in positive decimal seconds (max `30`, optional `s`) for seeding (default `2`) |
+| `ASTRO_REPLACE_SESSION=1` | `install.sh` | Replace existing `sessions/default.conf` with bundled sample (after backup) |
+| `KITTY_CONFIG_DIRECTORY` | Installer / runtime | Override `~/.config/kitty` |
+| `XDG_DATA_HOME` | Installer | Override `~/.local/share` |
+| `ASTRO_BIN_DIRECTORY` | Installer / `astro-doctor` | Override `~/.local/bin` |
+| `ASTRO_BASHRC` | Installer / `astro-doctor` | Override `~/.bashrc` |
+| `~/.config/kitty/pane_controls_lang` | Runtime | Pin hover hints and CLI messages to `en` or `de` |
+| `~/.config/kitty/astro_session_host` | Runtime | SSH destination hosting shared persistent `shpool` sessions |
+
+---
+
+## Persistent Sessions
+
+Astro uses [`shpool`](https://github.com/shell-pool/shpool) to keep shells alive across pane closes, kitty restarts, and laptop suspends — without replacing kitty's scrollback, splits, mouse handling, or pane headers.
+
+### One-Time Setup on the Session Host
+
+```sh
 cargo install shpool
 mkdir -p ~/.config/shpool
-printf '%s\n' 'prompt_prefix = ""' \
-    'forward_env = ["TERM", "COLORTERM", "DISPLAY", "WAYLAND_DISPLAY", "LANG", "SSH_AUTH_SOCK"]' \
-    > ~/.config/shpool/config.toml
+printf '%s\n' \
+  'prompt_prefix = ""' \
+  'forward_env = ["TERM", "COLORTERM", "DISPLAY", "WAYLAND_DISPLAY", "LANG", "SSH_AUTH_SOCK"]' \
+  > ~/.config/shpool/config.toml
 ```
 
-`prompt_prefix = ""` leaves the session name to the pane header. `shpool attach`
-starts its daemon on first use. To keep the daemon independent of the first
-terminal, run it as a user service with socket activation (units in the shpool
-repository, `ExecStart=%h/.cargo/bin/shpool daemon`) with
-`loginctl enable-linger "$USER"`, and add `nodaemonize = true`. Set
-`OOMPolicy=continue` under `[Service]` in `shpool.service`, because every
-session shares that unit and systemd's default (`stop`) ends all of them when
-the kernel OOM killer kills a single process (`systemctl --user daemon-reload`
-applies it without restarting the service). Programs in a
-session see `TERM=xterm-kitty`; when the machine has no kitty terminfo
-(`infocmp xterm-kitty` fails), install it from a kitty pane with
-`infocmp -a xterm-kitty | tic -x -o ~/.terminfo /dev/stdin`.
+- `prompt_prefix = ""` keeps session labels in the pane title bar rather than mutating your shell prompt.
+- To keep the daemon independent of the first terminal window, run it as a `systemd --user` unit with socket activation (`ExecStart=%h/.cargo/bin/shpool daemon`), enable linger (`loginctl enable-linger "$USER"`), and add `nodaemonize = true` to `config.toml`.
+- **Important systemd setting:** Put `OOMPolicy=continue` under `[Service]` in `shpool.service`! Because every session shares that unit, systemd's default (`stop`) kills *all* sessions if the kernel OOM killer terminates a single process. Run `systemctl --user daemon-reload` to apply it without restarting the daemon.
+- If `infocmp xterm-kitty` fails on the session host, copy the terminfo from a kitty pane:
+  ```sh
+  infocmp -a xterm-kitty | tic -x -o ~/.terminfo /dev/stdin
+  ```
+- **Connecting from another machine:** Put the SSH destination (key/agent auth without prompt) in `~/.config/kitty/astro_session_host`. The remote host needs `astro-session` in `~/.local/bin` and `astro_meta.py` in `~/.config/kitty` (installed automatically by `./install.sh`). When SSH exits with status `255` after connecting, `bin/astro-shell` retries automatically with `ServerAliveInterval=15` and `ServerAliveCountMax=3`.
 
-On another machine, write the ssh destination into
-`~/.config/kitty/astro_session_host`; the login must work without a prompt.
-The session machine needs `astro-session` in `~/.local/bin` and `astro_meta.py`
-in `~/.config/kitty`, as the installer puts them. On the command line,
-`astro-session list` shows the sessions (with `--agents`, `--detached`,
-`--idle [HOURS]` and `--sort activity`), `astro-session label NAME [TEXT]`
-sets or clears a custom display label (stored in
-`${XDG_STATE_HOME:-~/.local/state}/astro/session-labels.json`),
-`astro-session kill NAME` ends one by ID or unique display name, and typing
-`exit` in a session ends it as well. In `astro-session pick`, enter a number to
-attach, `Enter`/`n [name]` for a new session, `/<query>` to filter (`/` clears),
-`r <nr> [label]` to rename/label, `d <nr>` to end a session (with confirmation
-if attached or busy), or `c`/`q` to cancel.
-Closing a pane leaves its session running, so `astro-session prune` ends
-sessions that have been detached for six hours (`--hours`) while their shell
-waits at the prompt with no running program; run
-`astro-session install-prune-timer [--hours H] [--remove]` to manage an hourly
-`systemd --user` timer on the session machine. Sessions with a running agent or
-job are never pruned.
+---
 
-## Brand assets
+## CLI Tools Reference
 
-`assets/astro.svg` is the app-icon source; `assets/astro-logo.svg` is the
-self-contained wordmark. PNGs are supplied at 32, 64, 128, 256 and 512 pixels.
-Rebuild them with the system Python and PyGObject, Rsvg and Cairo installed:
+### `astro-doctor`
+
+Read-only installation diagnostic checking `kitty_version`, `kitty_apis`, `installed_files`, `bashrc_hook`, `path`, `clipboard_tools`, and `shpool` (daemon reachability, `OOMPolicy`, `fs.inotify.max_user_instances`, `xterm-kitty` terminfo, and a warning when `>= 10` detached sessions have been prompt-idle for `>= 6h`):
 
 ```sh
-/usr/bin/python3 tools/build_brand.py
+astro-doctor          # Human-readable summary (EN/DE via pane_controls_lang or locale)
+astro-doctor --json   # Machine-readable JSON output
 ```
 
-## Icon font
-
-All controls use one outline icon font, `fonts/AstroPaneControls.ttf`
-(private use area U+E900–U+E90E). Edit the paths in
-`tools/build_pane_icons.py` and rebuild it with:
+### `astro-session`
 
 ```sh
-python3 tools/build_pane_icons.py fonts/AstroPaneControls.ttf
+astro-session new [--dir DIR] [--name NAME]        # Start (or reattach to) a session
+astro-session attach NAME                          # Attach by ID or unique display name (takes over)
+astro-session list [--tsv] [--agents] [--detached] [--idle [HOURS]] [--sort {started,activity}]
+astro-session label NAME [TEXT] [--clear]          # Set or clear custom label (session-labels.json)
+astro-session kill NAME                            # End a session by ID or unique display name
+astro-session pick                                 # Interactive picker: Nr, Enter/n [name], /filter, r Nr [label], d Nr, c/q
+astro-session prune [--hours 6] [--dry-run]        # End detached prompt-idle sessions (never kills running jobs/agents)
+astro-session install-prune-timer [--hours 6] [--remove] [--systemd-dir DIR]
 ```
 
-Without an output argument, the builder writes to this repository's `fonts/`,
-not your installed user fonts. The build is reproducible byte for byte for a
-given toolchain; `tools/check_assets.py` checks repeated builds and validates the
-shipped glyph outlines and metrics without modifying the working tree.
+### `config/astro_layout.py`
+
+```sh
+python3 ~/.config/kitty/astro_layout.py --list          # List saved workspace profiles
+python3 ~/.config/kitty/astro_layout.py --export [NAME] # Export saved workspace to native kitty session config
+```
+
+### Standalone Kitty Includes
+
+Already have your own kitty config? Include only the parts you want:
+
+- `config/ssh_input.conf` + `config/astro_clipboard.py` + `config/astro_remote.py` for clipboard image paste, SSH uploads, and SSH link clicks.
+- `config/astro_sessions.conf` + `config/astro_sessions.py` for `Ctrl+Alt+S` / `Ctrl+Alt+Shift+S` persistent sessions.
+
+---
+
+## Testing & Development
+
+### Standard Checks & Full Private Integration
+
+```sh
+# Syntax compile, shell syntax + ShellCheck (when installed), kitty unit tests, Node site tests & whitespace
+python3 tools/check.py
+
+# Full CI-equivalent suite: mandatory ShellCheck, reproducible asset rebuild, private Xvfb mouse-click tests
+python3 tools/check.py --require-shellcheck --assets --integration
+
+# Unit tests only via kitty's Python runtime
+kitty +runpy 'import unittest; r = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.discover("tests")); raise SystemExit(not r.wasSuccessful())'
+```
+
+GitHub Actions (`.github/workflows/checks.yml`) pins kitty `0.49.2` by SHA-256 and runs `python3 tools/check.py --require-shellcheck --assets --integration` on every push and pull request. `.github/workflows/kitty-canary.yml` runs weekly (Mondays 06:00 UTC) against the latest upstream kitty release so internal API changes surface early.
+
+### Website Preview & Checks
+
+See [docs/website.md](docs/website.md) for full browser QA, accessibility, and deployment notes.
+
+```sh
+python3 -m http.server 8080 --bind 127.0.0.1 --directory site
+python3 .github/check-site.py
+python3 -m unittest discover -s tests -p 'test_site*.py' -v
+node --test tests/site/*.test.mjs
+```
+
+`tools/capture_site.py` recreates `site/assets/workspace.png` inside a completely isolated temporary `HOME`, `XDG_*`, and private Xvfb display without touching the desktop or launching real agents.
+
+---
+
+## Brand Assets & Icon Font
+
+- Canonical brand artwork lives in `assets/`: [`assets/astro.svg`](assets/astro.svg) (app icon, head centered at 448 of 512 canvas units on a transparent background), [`assets/astro-logo.svg`](assets/astro-logo.svg) (self-contained wordmark), and PNG exports at `32`, `64`, `128`, `256`, and `512` pixels.
+- Copies under `site/assets/` are verified unchanged by `tests/test_asset_copies.py`.
+- Rebuild brand PNGs (requires system Python with PyGObject, Rsvg, and Cairo):
+  ```sh
+  /usr/bin/python3 tools/build_brand.py
+  ```
+- Rebuild the reproducible outline icon font `fonts/AstroPaneControls.ttf` (`U+E900`–`U+E90E`, requires `fontTools`):
+  ```sh
+  python3 tools/build_pane_icons.py fonts/AstroPaneControls.ttf
+  ```
+
+---
+
+## Project Status, Limitations & Security Notes
+
+- **Supported kitty version:** Tested and CI-pinned on **kitty `0.49.2`**. Internal kitty APIs can change across minor/major releases; run `astro-doctor` after upgrading kitty and watch the weekly Kitty Canary workflow.
+- **Wayland vs. X11:** Default config uses `linux_display_server x11` (works under Xwayland). Headless Sway testing passed core controls, splits, reload, clipboard, and dummy-agent badges ([issue #1](https://github.com/itmitalles-software/astro/issues/1)), but hover hints remain X11-only and real GNOME/KDE native Wayland desktops are not yet verified.
+- **Clipboard read policy:** `config/kitty.conf` sets `clipboard_control write-clipboard write-primary read-clipboard read-primary-ask`. Programs inside Astro — **including remote programs running over SSH** — can read the normal system clipboard without a confirmation prompt. Only run trusted software when sensitive data is on the clipboard. Primary-selection reads remain ask-first, and paste-safety confirmations remain enabled.
+- **Nested SSH:** Only the outermost `ssh` client is visible to the pane, so an SSH screenshot upload targets the first hop host.
+- **Installer restore scope:** Backup/restore covers files replaced during `./install.sh`, not full filesystem CAS or power-loss transactions.
+
+---
 
 ## License
 
 Copyright (C) 2026 itmitalles.de
 
-Astro is free software: you can redistribute it and/or modify it under the
-terms of the GNU General Public License as published by the Free Software
-Foundation, either version 3 of the License, or (at your option) any later
-version. See [LICENSE](LICENSE).
+Astro is free software: you can redistribute it and/or modify it under the terms of the **GNU General Public License** as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. See [LICENSE](LICENSE).
+
+Self-hosted website fonts (`Chivo` and `IBM Plex Mono`) are licensed under the SIL Open Font License; provenance and license files are included in `site/assets/fonts/`.
