@@ -29,6 +29,7 @@ class Element {
     return find(this);
   }
   focus() { document.activeElement = this; }
+  scrollIntoView() { this.scrolled = true; }
 }
 
 // Run the actual bootstrap and app with private DOM, clipboard and timer fixtures.
@@ -113,6 +114,7 @@ test('failed quick recopy restores truthful feedback and can recover on another 
   assert.equal(f.timers.size, 0);
   assert.equal(f.selection.text, f.nodes.get('#install-commands').textContent);
   assert.strictEqual(f.doc.activeElement, f.nodes.get('#install-commands'));
+  assert(f.doc.activeElement.scrolled);
   const third = f.click('#copy-install'); f.writes[2].resolve(); await third;
   assert.equal(f.feedback().label, messages.en.copied);
   assert.equal(f.feedback().status, messages.en.copySuccess);
@@ -125,7 +127,7 @@ test('a pending retry clears old success feedback and cannot be reset by an obso
   const obsoleteReset = [...f.timers.values()][0];
   const second = f.click('#copy-install');
   assert.equal(f.feedback().label, messages.en.copy);
-  assert.equal(f.feedback().status, '');
+  assert.equal(f.feedback().status, messages.en.copyPending);
   assert.equal(f.feedback().busy, 'true');
   assert.equal(f.timers.size, 0);
   f.writes[1].resolve(); await second;
@@ -145,7 +147,7 @@ for (const older of ['resolve', 'reject']) for (const newer of ['resolve', 'reje
       settle(0, older); await first;
       assert.equal(f.feedback().busy, 'true');
       assert.equal(f.feedback().label, messages.en.copy);
-      assert.equal(f.feedback().status, '');
+      assert.equal(f.feedback().status, messages.en.copyPending);
       assert.equal(f.feedback().ranges, 0, 'obsolete failures must not select or focus commands');
       settle(1, newer); await second;
     } else {
@@ -160,6 +162,22 @@ for (const older of ['resolve', 'reject']) for (const newer of ['resolve', 'reje
     assert.equal(f.timers.size, newer === 'resolve' ? 1 : 0);
   });
 }
+
+test('a delayed clipboard denial respects later keyboard navigation', async t => {
+  const f = await appFixture(t);
+  f.nodes.get('#copy-install').focus();
+  const copy = f.click('#copy-install');
+  const next = f.nodes.get('#language-toggle');
+  next.focus();
+  await f.click('#language-toggle');
+  f.writes[0].reject(new Error('Denied'));
+  await copy;
+  assert.strictEqual(f.doc.activeElement, next);
+  assert.equal(f.feedback().ranges, 0);
+  assert.equal(f.feedback().busy, null);
+  assert.equal(f.feedback().status, messages.de.copyManual);
+  assert(f.feedback().status);
+});
 
 test('unavailable clipboard leaves a reusable manual-copy path and releases busy state', async t => {
   const f = await appFixture(t);
@@ -179,6 +197,7 @@ for (const blockedStorage of [false, true]) {
     assert.equal(f.doc.documentElement.lang, 'en');
     assert.equal(f.hero.textContent, messages.en.hero1);
     assert.equal(f.doc.documentElement.dataset.theme, 'dark');
+    assert.equal(f.doc.documentElement.dataset.interactive, undefined);
   });
 }
 
@@ -192,6 +211,7 @@ for (const [locales, saved, expected, blockedStorage] of [
   test(`app applies desired locale ${expected}: browser=${locales[0]}, saved=${saved['astro-site.language']}, blocked=${blockedStorage}`, async t => {
     const f = await appFixture(t, { locales, saved, blockedStorage });
     assert.equal(f.doc.documentElement.lang, expected);
+    assert.equal(f.doc.documentElement.dataset.interactive, 'true');
     assert.equal(f.hero.textContent, messages[expected].hero1);
     assert.equal(f.feedback().label, messages[expected].copy);
     await f.click('#language-toggle');
@@ -206,6 +226,7 @@ test('copy completions and reset labels use the current locale after a pending l
   const f = await appFixture(t);
   const copy = f.click('#copy-install');
   await f.click('#language-toggle');
+  assert.equal(f.feedback().status, messages.de.copyPending);
   f.writes[0].resolve(); await copy;
   assert.equal(f.feedback().label, messages.de.copied);
   assert.equal(f.feedback().status, messages.de.copySuccess);
@@ -215,6 +236,48 @@ test('copy completions and reset labels use the current locale after a pending l
   [...f.timers.values()][0]();
   assert.equal(f.feedback().label, messages.en.copy);
 });
+
+test('Tab can reach an unselected pane before an arrow key or click', async t => {
+  const f = await appFixture(t);
+  const diagram = f.nodes.get('#layout-diagram');
+  const pane = id => diagram.querySelector(`[data-pane="${id}"]`);
+  const second = pane(2), third = pane(3);
+  second.focus();
+  assert.equal(second.getAttribute('aria-pressed'), 'false');
+  diagram.listeners.get('keydown')({ key: 'ArrowRight', target: second });
+  assert.equal(f.doc.activeElement?.dataset.pane, '3');
+  assert.strictEqual(f.doc.activeElement, third);
+  assert.equal(pane(1).getAttribute('aria-pressed'), 'false');
+  assert.equal(third.getAttribute('aria-pressed'), 'true');
+  second.listeners.get('click')();
+  assert.strictEqual(f.doc.activeElement, second);
+  assert.strictEqual(pane(2), second);
+  assert.equal(second.getAttribute('aria-pressed'), 'true');
+  assert.equal(third.getAttribute('aria-pressed'), 'false');
+});
+
+for (const direction of ['#split-right', '#split-below']) {
+  test(`the final ${direction} hands keyboard focus to the new pane`, async t => {
+    const f = await appFixture(t);
+    const button = f.nodes.get(direction);
+    button.focus();
+    await f.click(direction);
+    await f.click(direction);
+    assert.strictEqual(f.doc.activeElement, button);
+    await f.click(direction);
+    assert.equal(f.doc.activeElement?.dataset.pane, '6');
+    assert.equal(f.doc.activeElement.getAttribute('aria-pressed'), 'true');
+    assert.equal(button.disabled, true);
+    const status = f.nodes.get('#diagram-status');
+    assert.match(status.textContent, /Pane 6 selected/);
+    assert.match(status.textContent, /Reset/);
+    await f.click('#language-toggle');
+    assert.match(status.textContent, /Pane 6 ausgewählt/);
+    await f.click('#reset-layout');
+    assert.equal(button.disabled, false);
+    assert.equal(status.textContent, '3 Panes. Pane 1 ausgewählt.');
+  });
+}
 
 test('layout diagram supports arrow, Home and End keyboard navigation across panes', async t => {
   const f = await appFixture(t);

@@ -197,7 +197,9 @@ try {
   check('Language and theme still work without storage', (await state()).lang === 'en' && (await state()).theme === 'light');
   await send('Emulation.setScriptExecutionDisabled', { value: true });
   await navigate(false);
-  check('Without JavaScript, real content and install commands remain available', await evaluate('document.querySelector("h1").textContent.includes("Your terminal")&&document.querySelector("noscript").textContent.includes("Enable JavaScript")&&document.querySelector("#install-commands").textContent.includes("./install.sh")'));
+  check('Without JavaScript, real content and install commands remain available', await evaluate('document.querySelector("h1").textContent.includes("Your terminal")&&document.querySelector("[data-i18n=diagramNoScript]").offsetHeight>0&&document.querySelector("[data-i18n=diagramNoScript]").textContent.includes("Enable JavaScript")&&document.querySelector("#install-commands").textContent.includes("./install.sh")'));
+  check('Without JavaScript, inactive controls are out of the tab order', await evaluate(
+    '[...document.querySelectorAll("button,select,input")].every(x=>x.disabled||!x.getClientRects().length)'));
   check('All requests stay on the site origin', [...requests].every(url => new URL(url).origin === new URL(options.url).origin), [...requests]);
   check('No broken HTTP resources', failures.length === 0, failures);
   check('No browser errors or CSP violations', errors.length === 0, errors);
