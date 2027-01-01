@@ -33,6 +33,8 @@ node tools/check_site_browser.mjs \
 
 The CDP port above is an example; allocate an unused port for the dedicated browser. The optional axe-core script is a QA-only dependency and is not shipped. The tool tests both themes/languages at 320, 390, 768, 1024 and 1440 CSS pixels, layout actions, keyboard input, persistence, unavailable storage, reduced motion, installation-copy success/denial, resource requests and readable no-JavaScript content. It also exercises real ASCII frame/pixel changes, keyboard pause, saved pause, a complete burst, offscreen/hidden suspension, reduced-motion stills, canvas failure and software frame timings. Drawing-call observation preserves the native Canvas implementation; timing samples are taken after the observation wrapper is removed. Copy tests use an isolated browser clipboard stub and **do not** verify or replace the desktop clipboard. Automated accessibility checks do not establish full WCAG conformance or replace manual screen-reader and real-device testing. Reports and actual browser screenshots are written into the requested output directory.
 
+See the [Orbit keyboard and screen reader notes](website-accessibility.md) for reproducible checks, observed speech and remaining coverage gaps.
+
 ## Product capture and licenses
 
 `site/assets/workspace.png` is a native, unmodified Kitty/Xvfb capture. Its example project is deliberately labeled and contains no personal workspace, private user paths or real agent sessions. A simplified three-pane layout illustrates the controls; it is **not** the bundled default session. The installation section describes the bundled agent workspace and its side effects.

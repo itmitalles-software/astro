@@ -15,7 +15,31 @@ const t = (key, values = {}) => Object.entries(values).reduce(
   (text, [name, value]) => text.replaceAll(`{${name}}`, String(value)), messages[language][key] || messages.en[key] || key,
 );
 
-function renderDiagram(focusPane = false) {
+function updateDiagramStatus() {
+  const count = leaves(layout).length;
+  document.querySelector('#diagram-status').textContent =
+    t('layoutStatus', { count, selected }) + (count >= MAX_PANES ? ' ' + t('layoutLimit') : '');
+}
+
+function focusPane(pane) {
+  pane.focus({ preventScroll: true });
+  pane.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+}
+
+// Preserve the focused button and its accessibility object when only selection changes.
+function selectPane(id) {
+  const diagram = document.querySelector('#layout-diagram');
+  if (id !== selected) {
+    diagram.querySelector(`[data-pane="${selected}"]`).setAttribute('aria-pressed', 'false');
+    selected = id;
+  }
+  const pane = diagram.querySelector(`[data-pane="${selected}"]`);
+  pane.setAttribute('aria-pressed', 'true');
+  focusPane(pane);
+  updateDiagramStatus();
+}
+
+function renderDiagram() {
   const diagram = document.querySelector('#layout-diagram');
   const build = node => {
     if (node.children) {
@@ -35,24 +59,30 @@ function renderDiagram(focusPane = false) {
     pane.className = 'layout-pane';
     pane.dataset.pane = String(node.id);
     pane.setAttribute('aria-pressed', String(node.id === selected));
+    pane.setAttribute('aria-label', `${t('pane')} ${node.id}`);
     const label = document.createElement('span');
     label.className = 'pane-title';
-    label.textContent = `${t('pane')} ${node.id}`;
+    const word = document.createElement('span');
+    word.textContent = t('pane') + ' ';
+    label.append(word, String(node.id));
     const prompt = document.createElement('span');
     prompt.className = 'pane-prompt';
     prompt.setAttribute('aria-hidden', 'true');
     prompt.textContent = '~/project $';
     pane.append(label, prompt);
-    pane.addEventListener('click', () => { selected = node.id; renderDiagram(true); });
+    pane.addEventListener('click', () => selectPane(node.id));
     return pane;
   };
   diagram.replaceChildren(build(layout));
-  const count = leaves(layout).length;
-  const limit = count >= MAX_PANES;
-  document.querySelector('#split-right').disabled = limit;
-  document.querySelector('#split-below').disabled = limit;
-  document.querySelector('#diagram-status').textContent = limit ? t('layoutLimit') : t('layoutStatus', { count, selected });
-  if (focusPane) diagram.querySelector(`[data-pane="${selected}"]`)?.focus({ preventScroll: true });
+  const limit = leaves(layout).length >= MAX_PANES;
+  const right = document.querySelector('#split-right');
+  const below = document.querySelector('#split-below');
+  // Move before disabling the active split control, which otherwise drops focus to body.
+  if (limit && [right, below].includes(document.activeElement)) {
+    focusPane(diagram.querySelector(`[data-pane="${selected}"]`));
+  }
+  right.disabled = below.disabled = limit;
+  updateDiagramStatus();
 }
 
 function applyLanguage(next, persist = false) {
@@ -70,7 +100,8 @@ function applyLanguage(next, persist = false) {
   document.querySelector('meta[name=description]').content = t('metaDescription');
   document.querySelector('meta[property="og:title"]').content = t('metaTitle');
   document.querySelector('meta[property="og:description"]').content = t('metaDescription');
-  document.querySelector('#copy-status').textContent = '';
+  const copying = document.querySelector('#copy-install').getAttribute('aria-busy') === 'true';
+  document.querySelector('#copy-status').textContent = copying ? t('copyPending') : '';
   renderDiagram();
   asciiScene?.refreshLabels();
 }
@@ -104,36 +135,44 @@ document.querySelector('#reset-layout').addEventListener('click', () => {
 });
 document.querySelector('#layout-diagram').addEventListener('keydown', event => {
   const order = leaves(layout).map(pane => pane.id);
-  const index = Math.max(0, order.indexOf(selected));
+  const index = order.indexOf(Number(event.target?.dataset?.pane ?? selected));
   const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
-  if (step) selected = order[(index + step + order.length) % order.length];
-  else if (event.key === 'Home') selected = order[0];
-  else if (event.key === 'End') selected = order[order.length - 1];
+  let next;
+  if (step) next = order[(index + step + order.length) % order.length];
+  else if (event.key === 'Home') next = order[0];
+  else if (event.key === 'End') next = order[order.length - 1];
   else return;
   event.preventDefault?.();
-  renderDiagram(true);
+  selectPane(next);
 });
 
 let copyAttempt = 0;
 document.querySelector('#copy-install').addEventListener('click', async () => {
   const attempt = ++copyAttempt;
+  const initialFocus = document.activeElement;
   const button = document.querySelector('#copy-install');
   const code = document.querySelector('#install-commands');
   const status = document.querySelector('#copy-status');
   button.setAttribute('aria-busy', 'true');
   clearTimeout(copyReset);
   button.textContent = t('copy');
-  status.textContent = '';
+  status.textContent = t('copyPending');
   try {
     if (!navigator.clipboard?.writeText) throw new Error('Clipboard API unavailable');
     await navigator.clipboard.writeText(code.textContent);
     if (attempt !== copyAttempt) return;
     button.textContent = t('copied');
     status.textContent = t('copySuccess');
+    if (document.activeElement === button) status.scrollIntoView({ block: 'nearest', behavior: 'instant' });
     copyReset = setTimeout(() => { if (attempt === copyAttempt) button.textContent = t('copy'); }, 2000);
   } catch {
     if (attempt !== copyAttempt) return;
     button.textContent = t('copy');
+    // A slow permission prompt can outlast the user's visit to this section.
+    if (document.activeElement !== initialFocus) {
+      status.textContent = t('copyManual');
+      return;
+    }
     const range = document.createRange();
     range.selectNodeContents(code);
     const selection = getSelection();
@@ -141,6 +180,7 @@ document.querySelector('#copy-install').addEventListener('click', async () => {
     selection?.addRange(range);
     code.focus({ preventScroll: true });
     status.textContent = t('copyUnavailable');
+    code.scrollIntoView({ block: 'nearest', behavior: 'instant' });
   } finally {
     if (attempt === copyAttempt) button.removeAttribute('aria-busy');
   }
@@ -148,6 +188,7 @@ document.querySelector('#copy-install').addEventListener('click', async () => {
 
 applyLanguage(language);
 applyTheme();
+root.dataset.interactive = 'true';
 
 // Optional artwork must never block the site's functional controls or content.
 import('./ascii-scene.mjs').then(async ({ createAsciiScene }) => {
